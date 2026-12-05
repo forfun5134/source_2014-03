@@ -13,7 +13,7 @@ SP 的位置綁定契約、以及遷移到 PostgreSQL/Prisma 的策略。
 DataBase/
  ├─ Database2/
  │   ├─ Database1/    "Account" 主庫（220 個 table、395 個 SP、21 個 function、5 個 view）
- │   └─ Database2/    "Game" 遊戲庫（68 個 table、132 個 SP）
+ │   └─ Database2/    "Game" 遊戲庫（71 個 table、132 個 SP）
  └─ SQL_Project/      散落的 SP 腳本（5 個，`USE [Account]`，2009 年的舊版）
 ```
 
@@ -306,6 +306,211 @@ GRank_Arcade        GRank_Arcade_Server
 新架構應有通用的 `events` / `event_participations` / `event_rewards`。
 
 ---
+
+## 3.9 ⚠️ 呼叫端 × 定義對撞（輪次 12 實測）
+
+這是本卷先前**完全沒有做過**的核對：把 31 個 `*DBThread.cpp` 裡的 `exec dbo.*`,
+逐一對到 `DataBase/Database2/` 的 SP 定義檔，**並且用 TWHK 的 `#ifdef` profile 過濾掉死分支**。
+
+### 3.9.1 三個層級的數字（先分清楚，別混用）
+
+| 指標 | 數量 |
+|---|---|
+| `exec dbo.*` **呼叫點**（原始碼，含所有 `#ifdef` 分支） | **2,007** |
+| `exec dbo.*` **相異 SP 名**（原始碼） | **1,194** |
+| ⬆ 以 **TWHK profile 過濾後**的活呼叫點 | **715** |
+| ⬆ 以 **TWHK profile 過濾後**的活 SP 名 | **489** |
+| **SP 定義檔**（`.proc.sql`） | **527**（Database1 395 + Database2 132） |
+| 表定義檔 | **291**（Database1 220 + Database2 71） |
+| 呼叫點集中的檔案 | 31 個 `*DBThread.cpp` |
+
+**呼叫點分佈（前 5，原始碼）**：
+
+| 檔案 | `exec dbo.*` |
+|---|---|
+| `GameServer/GSGameDBThread.cpp` | **858** |
+| `GameServer/GSLogDBThread.cpp` | 279 |
+| `GameServer/GSAccountDBThread.cpp` | 162 |
+| `LoginServer/LoginGameDBThread.cpp` | 144 |
+| `CenterServer/CnLogDBThread.cpp` | 95 |
+
+### 3.9.2 ⚠️ 定義只覆蓋活呼叫的 **11%**
+
+TWHK profile（`SERV_COUNTRY_TWHK`）下對撞：
+
+| 結果 | 數量 |
+|---|---|
+| 活呼叫 **∩** 定義 | **53** |
+| 活呼叫、**無定義** | **436**（佔 89.2%） |
+| 有定義、**不在活路徑** | **474** |
+
+**依前綴看（TWHK 活路徑）**：
+
+| 前綴 | 活呼叫點 | 活 SP 名 | 有定義 | **無定義** |
+|---|---|---|---|---|
+| **`P_`** | 346 | **249** | **0** | **249** |
+| `gup_` | 261 | 159 | 53 | 106 |
+| `mup_` | 63 | 43 | 0 | 43 |
+| `EBP_` | 25 | 20 | 0 | 20 |
+| `lup_` | 11 | 9 | 0 | 9 |
+| `up_` | 0 | 0 | 128 | — |
+
+**（原始碼不分 profile 的話）**：`P_` 1,277 點 / 778 名 / **0 定義**；
+`gup_` 391 / 195 / 148；`lup_` 160 / 94 / 3；`mup_` 90 / 55 / 0；`EBP_` 34 / 25 / 0。
+
+⇒ **兩個方向都是問題**：
+- **`P_` 系列在 repo 內完全沒有定義檔**，卻是 TWHK 活路徑上最多的一族（249 個名字）。
+- **`up_` 有 128 個定義，活路徑一次都沒被呼叫** —— 全部是被 `gup_` 取代的舊版。
+
+⇒ **`DataBase/Database2/` 不是完整 schema，只是 `gup_` / `up_` 的一部分。**
+把它當「權威」會嚴重誤判。
+
+### 3.9.3 ⚠️ `#ifdef` 決定「哪一支 SP 是活的」——本卷最容易出錯的地方
+
+**實測的 profile 狀態（TWHK）**：
+
+| 旗標 | 定義位置 | TWHK |
+|---|---|---|
+| `SERV_RENEWAL_SP` | `ServerDefine_Global.h:167` | **ON** |
+| `SERV_ALL_RENEWAL_SP` | `ServerDefine_IN.h:199`（**只有內測版**） | **off** |
+| `SERV_LUP_SP` | 未定義 | off |
+
+⇒ **TW/HK 用的是 `SERV_RENEWAL_SP` 開、`SERV_ALL_RENEWAL_SP` 關**的組合。
+⇒ **IN（內測）版才是全 `P_` 化**；TWHK 有 **931 個呼叫點（569 個 SP 名）**
+   落在死分支裡，**沒有被編進 TWHK 執行檔**。
+
+典型三層結構（`GSLogDBThread.cpp:1051`）：
+
+```cpp
+#ifdef SERV_RENEWAL_SP            // TWHK: 成立
+#ifdef SERV_ALL_RENEWAL_SP        // TWHK: 不成立
+    DO_QUERY( L"exec dbo.P_LServerList_UPD_Enable", ... );   // ← IN 版才走
+#else //SERV_ALL_RENEWAL_SP
+    DO_QUERY( L"exec dbo.P_LServerList_UPD", ... );          // ← TWHK 走這支
+#endif
+#endif
+```
+
+⚠️ **這代表「熱點 SP 排行」在不同 profile 下完全不同**：
+
+| SP | 原始碼 | TWHK 活 |
+|---|---|---|
+| `P_GPost_INS` | 15 | **0**（死） |
+| `P_GSkill_New_MER` | 13 | **0**（死） |
+| `P_LServerList_UPD_Enable` | 11 | **0**（死） |
+| `P_LServerList_UPD` | 11 | **11**（活） |
+| `P_ReleaseTick_SEL` | 18 | **8** |
+| `P_QueryStats_INS` | 18 | **5** |
+
+⇒ **重寫的優先序必須用「活路徑」排序，不能用原始碼字面次數排序。**
+
+### 3.9.4 ⚠️ 參數是「printf 字串拼接」，不是繫結參數
+
+所有 SP 呼叫都走這個巨集（`KncWX2Server/Common/SubThread.h:86`）：
+
+```cpp
+#define DO_QUERY(query,argtype,arg)                                        \
+{                                                                          \
+    std::wstring wstrQuery;                                                \
+    try { wstrQuery = boost::str( boost::wformat( query L" " argtype ) arg ); } \
+    catch (const boost::io::format_error& e) { ... goto end_proc; }        \
+    KSPProfileHelper Helper( m_kProfiler, query );                         \
+    if( !m_kODBC.Query( wstrQuery ) ) { ... goto end_proc; }               \
+}
+```
+
+呼叫端（`LoginGameDBThread.cpp:1160`）：
+
+```cpp
+DO_QUERY( L"exec dbo.P_GGuild_BBS_INS", L"%d, N\\'%s\\', %d",
+        % kPacket_.m_iGuildUID
+        % kPacket_.m_wstrAdMessage     // ← 直接進 SQL
+        % kPacket_.m_sPeriod );
+```
+
+⇒ **不是 `SQLBindParameter`，是把整句 SQL 拼成一個 `wstring` 再 `SQLExecDirect`。**
+⇒ 引號 `N'...'` 是**手寫在格式字串裡**的，不是驅動程式加的。
+⇒ **`%s` 內容若含 `'` 就直接跳脫字串邊界。**
+
+**`%s` 參數統計（原始碼 1,711 個 `DO_QUERY(exec dbo.*)`）**：
+
+| 指標 | 數量 |
+|---|---|
+| 格式字串含 `%s` | **507** |
+| 單一呼叫最多 `%s` | 3（`P_AConnectLog_INS`） |
+
+**按檔案看「有沒有消毒」**（檔案內是否出現 `RemoveInvalidMark` / `IsInvalidMarkIn`）：
+
+| 檔案 | `%s` 數 | 有消毒 |
+|---|---|---|
+| `GSGameDBThread.cpp` | **173** | ❌ |
+| `GSLogDBThread.cpp` | **76** | ❌ |
+| `GSAccountDBThread.cpp` | 56 | ✅ |
+| `LoginLogDBThread.cpp` | **36** | ❌ |
+| `LoginGameDBThread.cpp` | **30** | ❌ |
+| `CnLogDBThread.cpp` | 26 | ✅ |
+| `ChannelAccountDBThread.cpp` | 25 | ✅ |
+| `GlobalLogDBThread.cpp` | **24** | ❌ |
+| `LoginAccountDBThread.cpp` | **22** | ❌ |
+| `ChannelLogDBThread.cpp` | **14** | ❌ |
+| 其餘 ~10 檔 | ~25 | 混合 |
+| **合計** | **507** | 有 107 / **無 400（79%）** |
+
+⇒ 注意：這只是「**檔案內出現過**消毒函式」的粗略指標，函式層級仍有漏用。
+
+### 3.9.5 ⚠️ 消毒函式本身會破壞資料（比沒消毒更陰險）
+
+`KODBC::RemoveInvalidMark`（`KncWX2Server/Common/ODBC/Odbc.cpp:1300`）：
+
+```cpp
+void KODBC::RemoveInvalidMark( IN OUT std::wstring& strData )
+{
+    for( int i = 0; i < NUM_ELEMENTS( g_szInvalidMark ); i++ )
+        boost::replace_all( strData, g_szInvalidMark[i], L"*" );   // 換成 '*'
+}
+```
+
+而 `g_szInvalidMark[]`（`Odbc.cpp:1132`）**包含一般空格與全形空格**：
+
+```cpp
+static const wchar_t* g_szInvalidMark[] = {
+    L"'",  L"\"",  L";",  L"--",
+    L" ",        // ← 一般空格
+    L"\u3000",   // 全形空格
+    L"\t",  L",",  L"`",
+    L"^",  L"&",  L"*",  L"+",  L"=",  L"|",  L"{",  L"}",  L":",  L"?",  L"<",  L">",  L"\u00B7",
+};
+```
+
+⇒ **`RemoveInvalidMark` 會把每一個空格換成 `*`。**
+⇒ 有消毒的 107 個站點，寫進 DB 的字串是「**空格全變星號**」的版本。
+⇒ 沒消毒的 400 個站點，**空格保留但引號沒擋**。
+⇒ **同一欄位在不同寫入路徑下有兩種格式** ⇒ 「看起來有防護、其實是資料損毀」。
+
+**重寫對策**：
+
+| 項目 | 舊 | 新 |
+|---|---|---|
+| 參數傳遞 | `boost::wformat` 拼字串 | **繫結參數**（`$1`/`?`） |
+| 引號 | 手寫 `N'%s'` | 驅動程式負責 |
+| 消毒 | `RemoveInvalidMark`（含空格） | **只檢查長度/控制字元，不改內容** |
+| 驗證 | 無 | `CHECK` 約束 + 應用層 schema |
+
+### 3.9.6 重寫前的必要動作：把 SP 從執行中的資料庫撈出來
+
+```sql
+-- 1. 全量匯出（含 P_ 系列）
+SELECT o.name, m.definition
+FROM   sys.sql_modules m JOIN sys.objects o ON o.object_id = m.object_id
+WHERE  o.type = 'P';
+
+-- 2. 逐支取參數合約
+EXEC sp_helptext 'dbo.P_GGuild_BBS_INS';
+```
+
+⇒ `DB_Backup/*`（`DB_080326` / `DB_080424`）是 **SQL Server TAPE 備份映像**
+（`od` 前 4 bytes = `TAPE`），**不是可解析的 SQL**，不能當 schema 來源（見 §6）。
+⇒ 最低限度：以**呼叫端的格式字串**反推每支 `P_*` 的 signature（position-bound，見 §4）。
 
 ## 4. SP 的契約（位置綁定）
 

@@ -843,8 +843,14 @@ test('data042.kom header', async () => {
 | ODBC 字串上限 | 1,023 bytes / **511 wchar**（固定 1,024 緩衝） | `07_server.md` §8.2.2 |
 | TR 工作執行緒 | 6 | `07_server.md` |
 | 可執行檔 | 7 個（6 伺服器 + `X2`） | `07_server.md` |
-| `exec dbo.*` SP 呼叫 | 1,194 | `08_database.md` |
-| SQL Server 表 | 216（DB1）+ 68（DB2） | `08_database.md` |
+| `exec dbo.*` SP 呼叫點（原始碼） | **2,007**（1,194 個相異名；31 個檔） | `08_database.md` §3.9 |
+| `exec dbo.*` 活呼叫點（**TWHK profile**） | **715**（**489** 個相異名） | `08_database.md` §3.9.3 |
+| SP 定義覆蓋率（TWHK 活路徑） | **53 / 489 = 10.8%**；436 個無定義 | `08_database.md` §3.9.2 |
+| `P_` 系列定義數 | **0**（249 個活 SP 名全無定義） | `08_database.md` §3.9.2 |
+| `#ifdef` 死分支的呼叫點 | **931 點 / 569 名**（`SERV_ALL_RENEWAL_SP` 僅 IN 版開） | `08_database.md` §3.9.3 |
+| `%s` 字串參數（非繫結） | **507**；**400（79%）無消毒** | `08_database.md` §3.9.4 |
+| `RemoveInvalidMark` 副作用 | 把**一般空格與全形空格**都換成 `*` | `08_database.md` §3.9.5 |
+| SQL Server 表 | **291**（DB1 220 + DB2 71） | `08_database.md` |
 | SP | 395（DB1）+ 132（DB2） | `08_database.md` |
 | SQL 函式 | 21 | `08_database.md` |
 | `.dsn` 檔 | 519 | `08_database.md` |
