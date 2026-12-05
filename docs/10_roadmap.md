@@ -255,7 +255,7 @@ test('StatTable matches lua', async () => {
 | 2 | `ExtraDamageData::GetCalcPerDamage`（4 個基礎值 × 3 個分支） |
 | 2 | `HIT_TYPE` 55 個 → 音效 + 粒子 + 震動的映射 |
 | 3 | 攻擊判定（`CT_LINE` / `CT_SPHERE`）+ 命中檢測 |
-| 3 | `REACT_TYPE` 24 個的反應（擊退、擊飛、倒地、翻滾） |
+| 3 | `REACT_TYPE` **23** 個的反應（擊退、擊飛、倒地、翻滾） |
 | 4 | NPC AI（`NAT_NORMAL`）：感知 → 追擊 → 攻擊 |
 | 4 | 怪物死亡 + 掉落（`DropTable` 加權隨機） |
 | 5 | 副本流程（`RoomFSM`：`S_INIT` → `S_LOAD` → `S_PLAY` → `S_RESULT`） |
@@ -842,9 +842,9 @@ test('data042.kom header', async () => {
 | `Quest` 列數 | 694（+815 子任務） | `05_gamedata.md` |
 | `X2_STATE` 實際使用 | 22 個 | `06_gameplay_client.md` |
 | `USI_*` 玩家狀態 | 84 個 | `06_gameplay_client.md` |
-| `HIT_TYPE` | 55 個 | `06_gameplay_client.md` |
-| `REACT_TYPE` | 24 個 | `06_gameplay_client.md` |
-| `EXTRA_DAMAGE_TYPE` | 115 個 | `06_gameplay_client.md` |
+| `HIT_TYPE` | 55 個（TWHK 生效 **49**，6 個被 `#ifdef` 關掉） | `06_gameplay_client.md` §3.2 |
+| `REACT_TYPE` | **23** 個 | `06_gameplay_client.md` §3.2 |
+| `EXTRA_DAMAGE_TYPE` | **112** 個 | `06_gameplay_client.md` §3.2 |
 | `InputData` bool | 76 個（19 鍵 × 4 態） | `06_gameplay_client.md` |
 | 隨機數表 | 32,000 個 `USHORT` | `09_webgpu_client.md` |
 | SimLayer tick | 1 ms（`WaitForSingleObject`） | `07_server.md` §1.1 |

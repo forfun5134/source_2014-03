@@ -440,8 +440,22 @@ struct DamageData {
 新架構應保持為一個 immutable 的 `DamageEvent`，由 `DamageSystem` 消費。
 
 > 🔴 **輪次 32 更正：本節標題原寫「~50 欄位」，實測是 103 個資料成員 —— 低估一倍。**
-> 量測口徑（`tools/audit_client_scale.py`）：`struct DamageData` 本體（`X2DamageManager.h:872-1522`）、
+> 量測口徑（`tools/audit_client_scale.py`）：`struct DamageData` 本體（`X2DamageManager.h:872-1331`）、
 > 深度 0、去掉成員函式與 `#ifdef`/`#else` 兩分支後去重 ⇒ **103**。
+>
+> 🚨 **輪次 54 更正：範圍原本寫「872-1522」，是錯的。正確是 872-1331。**
+>
+> 用「先剝註解 + 大括號配對」實測（就是本節自己說的正確方法）：
+> `struct DamageData` 在 **:872** 開始、**:1331** 結束（`:1331` 是 `};`）。
+> **`:1334` 起是另一個 struct `WayOfSwordConstTable`**（被 `#ifdef ELSWORD_WAY_OF_SWORD` 包住），
+> 而 `:1516` 的 `m_DamageSoundName` 與 `:1522` 的 `};` **屬於 `WayOfSwordConstTable`，不是 `DamageData`。**
+>
+> ⇒ **`DamageData` 的 103 個成員裡「沒有」`m_DamageSoundName`。**
+> 下面「漏掉的 53 個成員」清單最後一項寫了 `m_DamageSoundName[HIT_TYPE_COUNT][HITTED_TYPE_COUNT]`
+> —— **那一項是錯的，它不屬於這個 struct。**
+>
+> ⚠️ **但「列舉位置不能刪」的結論仍然成立**（`HIT_TYPE_COUNT` 仍被
+> `WayOfSwordConstTable` 或其他地方使用），**只是理由要改**。
 >
 > 上面那段節錄只是「核心」，**不是全部**。文件漏掉的 53 個成員中包含幾個關鍵角色：
 > `m_eDamageTrigger`（`DAMAGE_TRIGGER_TYPE`）、`m_eUsedSkillID`、`m_eFirstAttack`、
@@ -454,11 +468,15 @@ struct DamageData {
 > `m_bRelaxNPCReactionStateCheck`、`m_bCreateEffectSetTraceUnit`、
 > `m_bTraceUnitDieDeleteEffectSet`、`m_bFlipDirOnHit`、`m_bWBackSpeed`、
 > `m_bGuard`、`m_bPenetrate`、`m_iDamageUnitNum`、`m_eDamageAreaType`、
-> `m_vecHitParticleName`、`m_DamageSoundName[HIT_TYPE_COUNT][HITTED_TYPE_COUNT]` 等。
+> `m_vecHitParticleName` 等。
+> ~~`m_DamageSoundName[HIT_TYPE_COUNT][HITTED_TYPE_COUNT]`~~ ← **輪次 54 移除：它屬於 `WayOfSwordConstTable`（`:1516`），不在 `DamageData` 內。**
 >
 > ⚠️ **重寫時最容易漏的兩件事**：
-> 1. `m_DamageSoundName` 是**二維陣列成員**，不是指標；它的維度綁死 `HIT_TYPE_COUNT`，
->    所以 §3.2 才會說「列舉位置不能刪」。
+> 1. `WayOfSwordConstTable::m_DamageSoundName` 是**二維陣列成員**（`:1516`），不是指標；
+>    它的維度綁死 `HIT_TYPE_COUNT`，所以 §3.2 才會說「列舉位置不能刪」。
+>    ⚠️ **輪次 54 更正**：本項原本被歸到 `DamageData`，實際它在
+>    `#ifdef ELSWORD_WAY_OF_SWORD` 內的 `WayOfSwordConstTable` 裡。
+>    ⇒ **`HIT_TYPE_COUNT` 的約束來源是 `WayOfSwordConstTable`，不是 `DamageData`。**
 > 2. 有 **2 組成員是 `#ifdef` 二選一**（`hAttackerEffect`/`pAttackerEffect`、
 >    `pDefenderEffect` 只在 `!X2OPTIMIZE_PARTICLE_AND_ETC_HANDLE`），
 >    改寫時要先決定走哪個分支，不能兩個都保留。

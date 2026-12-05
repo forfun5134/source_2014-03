@@ -1546,6 +1546,75 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 | `EGS_GOOD_JOB_1_REQ` 相對 0 + 21 = 21 ↔ 文件 21 | ✅ |
 | `NetError` 兩份檔的 1,367/1,407 | 用工具同一個 `parse()` 邏輯獨立重跑 ✅ |
 
+### 3.1t 輪次 54：`06` 客戶端卷覆核 —— 4 項錯誤（3 項源自「範圍界定」，1 項是更正未傳播）
+
+#### (a) ✅ 大量吻合（A 級，工具可重跑）
+
+| 節 | 斷言 | 實測 |
+|---|---|---|
+| §1.1 | `X2State*.h` 32 檔 | 32 ✅ |
+| §1.1 | `switch` 區塊 21 個 `case XS_` / 21 個 `new CX2State*` | 兩者皆 21 ✅ |
+| §1.1 | `X2_STATE` 列舉識別字 28（值 27） | 工具 28 ✅ |
+| §1.1 | `InHouse3.h:486` 是 `//#define ELSWORD_NEW_BEGINNING` | ✅ |
+| §2.2 | `InputData` 76 個 bool / 19 鍵 | 76 / 19 ✅ |
+| §3.2 | `REACT_TYPE` 23 / `EXTRA_DAMAGE_TYPE` 112 / `HIT_TYPE` 55（生效 49） | 工具逐項吻合 ✅ |
+| §3.3 | `DamageData` **103** 個資料成員 | 用 `_match_brace` 獨立重跑 = **103** ✅ |
+| §8 | 客戶端 Lua 913 | 913 ✅ |
+
+> 📌 §3.2 值得記一筆：`audit_client_scale.py` 對 `EXTRA_DAMAGE_TYPE` 印 **118**，
+> 而 `audit_damage_enums.py` 印 **112**（正確求值 `#ifdef`）。
+> **文件選了 112（權威工具）** —— 這是**正確的選擇**，與 R53 的 §4.4 剛好相反。
+> 工具本身在輸出裡也寫了「權威值請看 audit_damage_enums.py」。
+
+#### (b) 🚨 錯誤 1：`DamageData` 的範圍寫成 872-1522（正確 872-1331）
+
+用「先剝註解 + 大括號配對」（本節自己說的正確方法）實測：
+
+* `struct DamageData` 起於 **:872**、終於 **:1331**（`};`）。
+* **:1334 起是另一個 struct `WayOfSwordConstTable`**（在 `#ifdef ELSWORD_WAY_OF_SWORD` 內）。
+* **:1516 的 `m_DamageSoundName` 與 :1522 的 `};` 屬於 `WayOfSwordConstTable`。**
+
+⇒ 原範圍 `872-1522` **跨進了第二個 struct**。
+
+**但成員數 103 是對的** —— 因為工具的 `_match_brace` 會正確停在 1331，
+範圍註解寫錯**不影響計算結果**，只影響讀者理解。已更正為 `872-1331`。
+
+#### (c) 🚨 錯誤 2：「漏掉的 53 個成員」清單含 `m_DamageSoundName` —— 不屬於這個 struct
+
+清單最後一項寫 `m_DamageSoundName[HIT_TYPE_COUNT][HITTED_TYPE_COUNT]`，
+但它在 `WayOfSwordConstTable`（`:1516`）。**已從清單移除並加註。**
+
+⚠️ **但「列舉位置不能刪」的結論仍成立** —— 只是**理由要改**：
+約束 `HIT_TYPE_COUNT` 的是 `WayOfSwordConstTable::m_DamageSoundName`，不是 `DamageData`。
+
+#### (d) 🚨 錯誤 3：`X2Main.cpp` 的行號（5164-5429 → 5162-5441）
+
+`switch( stateID )` 實際在 **:5162**；對應的 `}` 在 **:5441**。
+區塊共 **280 行**（文件寫「279 行」—— 差 1，可能只算到 `}` 之前）。
+行號偏移不影響 21/21 的計數結果。
+
+#### (e) 🔑 本輪的共通教訓
+
+**兩個錯誤都是「範圍界定」錯，不是「計數方法」錯**：
+
+| 錯誤 | 本質 |
+|---|---|
+| `872-1522` 跨到 `WayOfSwordConstTable` | 範圍尾端抓錯 |
+| 清單含 `m_DamageSoundName` | 被錯誤範圍污染的成員 |
+
+⇒ **寫「N 個成員」時，必須同時給出「用什麼方法界定 struct 邊界」**。
+本節其實已經寫了正確方法（剝註解 + 配對），**但範圍數字沒跟著方法更新**。
+
+#### (f) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `_match_brace` 停在 1331 ↔ 剝註解後手動配對 | 兩者都是 1331 ✅ |
+| 103 成員 ↔ 用工具同一邏輯獨立重跑 | 103 ✅ |
+| `m_DamageSoundName` 在 872-1331 內？ | **不在** ✅ |
+| `WayOfSwordConstTable` 起於 1334 | ✅ |
+| `X2_STATE` 28 識別字 ↔ 文件「27 值 + 1 共用」 | ✅ 自洽 |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1722,7 +1791,7 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 93 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 97 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1819,6 +1888,10 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 | 91 | `03` §5.2（整節） | TWHK 的 `NetError` 是 1,406 條（16 個 `Neterror/` 檔） | TWHK **不開** `SERV_SEPARATE_NET_ERROR` ⇒ 實際用 `Common/NetError_def.h`，**1,366** 條 | `NetError.h:15-41` + 3 個 `ServerDefine_*.h` | 16 個檔對 TWHK 全是死路徑，差 40 條 |
 | 92 | `03` §1.3 | `EVENT_EVENTID_SENTINEL` 值 **3383** | **3,385**（= 1,325 + 2,060；單檔展開只得區域值） | `Event.h:14-24` 接續賦值 | 漏加 client 段前置偏移 |
 | 93 | `03` §4.4/§4.5 | `DBE_` 751／`ERM_` 514 | **744／509**（751/514 是含 `//` 註解行的「集合 1」） | `audit_event_scale.py` 雙口徑 | 與 §1.3 自相矛盾 |
+| 94 | `10` §關鍵數字、§6 | `REACT_TYPE` 24／`EXTRA_DAMAGE_TYPE` 115 | **23／112**（`06` §3.2 輪次 24 已更正，roadmap 沒跟上） | `audit_damage_enums.py` | 更正未傳播 |
+| 95 | `06` §3.3 | `DamageData` 範圍 `872-1522` | **872-1331**；1522 屬 `WayOfSwordConstTable` | 剝註解 + 大括號配對 | 範圍跨到第二個 struct |
+| 96 | `06` §3.3 | 「漏掉的 53 個成員」含 `m_DamageSoundName` | 該成員屬 `WayOfSwordConstTable:1516`，**不在 `DamageData`** | 同上 | `HIT_TYPE_COUNT` 約束來源要改寫 |
+| 97 | `06` §1.1 | `X2Main.cpp:5164-5429`（279 行） | **:5162-5441**（280 行） | `grep -n "switch( stateID )"` | 行號偏移，不影響 21/21 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
