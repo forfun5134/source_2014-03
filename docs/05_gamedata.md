@@ -502,6 +502,56 @@ struct SkillTemplet {
 
 技能樹 sheet 的佈局是「**5 欄 × N 列 的格狀圖**」，每格 `LINE_n` 對應 `COLUMN_k_NAME`（技能 ID）+ `COLUMN_k_M_LV`（最高等級）+ `COLUMN_k_CONDITION`（前置條件）。
 
+#### 5.3.1 `SkillTable` 的真實結構（實測）
+
+| 項目 | 實測值 |
+|---|---|
+| 有 `ID` 的資料列 | **1,410** |
+| 唯一技能數 | **141** |
+| 每技能列數 | **141 × 10 級**（+1 列雜訊） |
+| `ID` 範圍 | **1 … 3,403**（跳號，不是連續） |
+| 有效欄位 | **27 欄**（A–AA）；AB–AE 標頭為 `None` |
+
+**27 個欄位**：`ID`、`ID_ENUM`、`TYPE`、`TYPE_ENUM`、`NAME`、`DESC`、`SKILL_LEVEL`、
+`POWER_RATE`、`COOL_TIME`、`MP_CONSUMPTION`、`STAT_BASE_HP`、`STAT_ATK_PHYSIC`、
+`STAT_ATK_MAGIC`、`STAT_DEF_PHYSIC`、`STAT_DEF_MAGIC`、`ICON_TEXTURE_NAME`、
+`ICON_TEXTURE_PIECE_NAME`、`BORN_SEALED`、`SHOW_LEVEL`、`ACTIVE_SKILL_USE_CONDITION`、
+`IN_HOUSE_TEST_ONLY`、`MISC_0` … `MISC_5`。
+
+**`TYPE_ENUM` × `ACTIVE_SKILL_USE_CONDITION` 交叉表（全 1,410 列）**：
+
+| `TYPE_ENUM` | 條件 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| `ST_SPECIAL_ACTIVE` | — | 600 | 90 | — | 10 |
+| `ST_PASSIVE` | 300 | — | — | — | — |
+| `ST_ACTIVE` | — | 180 | 50 | 10 | — |
+| `ST_BUFF` | — | 90 | — | — | — |
+| `ST_PASSIVE_PHYSIC_ATTACK` | 20 | — | — | — | — |
+| `ST_PASSIVE_MAGIC_ATTACK` | 20 | — | — | — | — |
+| `ST_PASSIVE_PHYSIC_DEFENCE` | 20 | — | — | — | — |
+| `ST_PASSIVE_MAGIC_DEFENCE` | 20 | — | — | — | — |
+
+⇒ **規律：所有 `ST_PASSIVE*` 的條件都是 `0`（`ASUT_NONE`）**，
+所有 `ST_ACTIVE` / `ST_SPECIAL_ACTIVE` / `ST_BUFF` 的條件都是 `1`（`ASUT_GROUND`）以上。
+⇒ 條件 `3`（`ASUT_AIR_ONLY`）只有 10 列 = **1 個技能**；條件 `4`（`ASUT_ANYTIME_EXCEPT_AIR`）
+也只有 10 列 = **1 個技能**。
+
+#### 5.3.2 ⚠️ `SkillTable.ID` 與 `SKILL_ID` 列舉不一致（必看）
+
+用 `ID_ENUM` 對 `X2Lib/X2SkillTree.h` 的 `SKILL_ID` 實測：
+
+| 對照 | 相符 |
+|---|---|
+| 對 **生效的 NEW 列舉**（`= 100` 起） | **0 / 141** |
+| 對 **未生效的 OLD 列舉**（`= 1` 起） | **131 / 141** |
+
+⇒ **Excel 是用舊編號在填，程式碼跑的是新編號。**
+另有 **66 個技能名只存在於 OLD 列舉**、**3 個名稱帶尾端空格**。
+完整分析與重寫對策見 **`06_gameplay_client.md` §3.8.2**。
+
+⇒ **`05` 卷的立場**：`SkillTable` 的 `ID` 欄**不可信**，`ID_ENUM` 才是 join key，
+且必須先做「OLD → NEW」的重新編號。
+
 ---
 
 ## 6. 道具資料（`ItemTemplet.xls`）

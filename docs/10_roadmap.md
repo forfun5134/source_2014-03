@@ -820,7 +820,12 @@ test('data042.kom header', async () => {
 | `DropTable` 群組 | 508（2,523 筆，舊 `DropTable2.xls`）→ 已被 `DropTable3.xlsm` 取代 | `05_gamedata.md` §10.2 |
 | `Item` 表列數 | **14,928**（`ItemTemplet.xlsm`；`xlsx` 13,930、`xls` 3,984 皆為舊版） | `05_gamedata.md` §10.2 |
 | `DropGroup` 筆數 | **27,704**（`DropTable3.xlsm`；`DropTable2.xls` 只有 5,306） | `05_gamedata.md` §10.2 |
-| `SkillTable` 列數 | 1,412 | `05_gamedata.md` |
+| `SkillTable` 列數 | 1,412（= **141 技能 × 10 級**，非 1,412 個技能） | `05_gamedata.md` §5.3.1 |
+| `SKILL_ID` 列舉 | **兩套**：NEW（生效，490 名，100 起）/ OLD（557 名，1 起）；309 名數值不同 | `06_gameplay_client.md` §3.8.1 |
+| Excel 技能 ID 對 `SKILL_ID` | 對 **OLD 131/141**、對 **NEW 0/141** ⇒ Excel 用舊編號 | `05_gamedata.md` §5.3.2 |
+| 技能 Lua 動作表 | **1,964** 個唯一表名（8 角色前綴 + Raven 連段），全在 `.kom` 內 | `06_gameplay_client.md` §3.8.4 |
+| 技能 → Lua 表名命名規則符不符合 | 只 **125/336（37%）** ⇒ 必須用明確對照表 | `06_gameplay_client.md` §3.8.3 |
+| `SLV_MAX_LEVEL` | **30**，但 `SkillTable` 每技能只有 10 列 ⇒ `SA_*` 加成靜默變 0 | `06_gameplay_client.md` §3.8.6 |
 | ScriptData 唯一權威檔 | 道具 `ItemTemplet.xlsm`（14,928 列）；任務 `QuestTable2.xlsx`（694）；掉落 `DropTable3.xlsm`（27,704） | `05_gamedata.md` §10.2 |
 | ScriptData VBA 匯出器 | **6 個 `.xlsm` 內建 `vbaProject.bin`**（不是外部工具） | `05_gamedata.md` §1.1 |
 | Excel 匯出的 Lua API | **17 個 `g_p*:Add*`**，全部對得上 `lua_tinker::decl` | `05_gamedata.md` §1.1 |

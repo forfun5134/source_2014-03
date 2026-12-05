@@ -657,6 +657,207 @@ struct ParticleData {
 
 ---
 
+### 3.8 技能系統（`CX2SkillTree` → 狀態機 → Lua 動作表）
+
+> 本節是輪次 11 新增。技能是「三個資料層的交匯點」：
+> **Excel 技能表** → **`SKILL_ID` 列舉** → **客戶端 Lua 動作表**。
+> 三層之間**沒有自動驗證**，任何一層改動都可能靜默失效。
+
+#### 3.8.1 `SKILL_ID` 有**兩套完全不同的編號**
+
+`X2Lib/X2SkillTree.h:81` 的 `enum SKILL_ID` 被 `#ifdef UPGRADE_SKILL_SYSTEM_2013` 切成兩份：
+
+| | 生效條件 | 名稱數 | ID 範圍 | 起始值 |
+|---|---|---|---|---|
+| **NEW** | `UPGRADE_SKILL_SYSTEM_2013` **已定義** | 490 | `-1` … `7,601` | `SI_P_COMMON_PHYSIC_ATTACK_BEGINNER = 100` |
+| **OLD** | 未定義 | 557 | `-1` … | `SI_P_COMMON_PHYSIC_ATTACK_BEGINNER = 1` |
+
+兩份共有的名稱中，**309 個的數值不同**（整體位移 99）。
+只在新版出現 180 個、只在舊版出現 247 個。
+
+**哪一份在編譯？⇒ NEW。**
+
+```
+X2Lib/X2Main.h:7      #include "KTDX.h"
+  └─ KTDXLIB/KTDX.h:37   #define _ALWAYS_          ← 硬寫死，沒有 #ifdef 包
+       └─ KTDXLIB/KTDX.h:189  #ifdef _ALWAYS_
+            └─ include "Always.h"
+                 └─ KTDXLIB/Always.h:1643  #define UPGRADE_SKILL_SYSTEM_2013
+```
+
+⚠️ **`Always.h` 只在 `_ALWAYS_` 定義時才被 include，而 `KTDX.h:37` 無條件定義它**
+⇒ 這不是「可選旗標」，是**硬連線**。修改這裡會同時影響 490 + 557 兩個列舉與所有封包。
+
+#### 3.8.2 ⚠️ `NewSkillTreeTable.xlsm` 的 `ID` 欄與程式碼**完全不一致**
+
+`ScriptData/NewSkillTreeTable.xlsm` 的 `SkillTable`（1,412 列）有 `ID` 與 `ID_ENUM` 兩欄。
+用 `ID_ENUM` 去對 `SKILL_ID` 實測 141 個技能：
+
+| 對照對象 | 相符數 | 說明 |
+|---|---|---|
+| **OLD 列舉（`= 1` 起）** | **131 / 141** | ✅ 幾乎全部吻合 |
+| **NEW 列舉（`= 100` 起）** | **0 / 141** | ❌ 一個都不吻合 |
+
+⇒ **Excel 是用「舊版」的 `SKILL_ID` 編號在填 `ID` 欄，而程式碼編譯的是「新版」。**
+
+**三個後果**：
+
+1. `SkillTable.ID` **不能**直接當作 `m_iSkillID`（`XSLSkillTree.cpp:236` 的 `LUA_GET_VALUE( L"m_eID" )`）。
+2. 另外還有 **66 個技能名只存在於 OLD 列舉**（例：`SI_P_COMMON_PHYSIC_DEFENCE_BEGINNER`、
+   `SI_SA_ES_MEGASLASH`、`SI_P_EN_CLOAKING_UP`）——它們在新版被刪掉/改名了。
+3. **3 個技能名帶尾端空格**（`'SI_A_EAT_OBERON_GUARD '`、`'SI_SA_EAT_SPACE_WRENCH '`、
+   `'SI_A_ROT_WEAPON_BRAKE '`）—— 任何 `strcmp` 式的查表都會 miss。
+
+⇒ **重寫時的第一件事：把 Excel 的 `ID_ENUM` 重新對到 NEW 列舉，並記錄 66 個孤兒技能的處置。**
+不要假設「Excel 是對的」。
+
+#### 3.8.3 技能 → 狀態機 → Lua 動作表（三層對應）
+
+技能不是「一個函式」，而是**註冊一個狀態**。以 `CX2GUAdd` 為例（`X2Lib/X2GUAdd.cpp:609`）：
+
+```cpp
+void CX2GUAdd::SetEquippedSkillFuncBySkillSlotIndex( SKILL_ID eSkillID_, int iSlotIndex_, bool bSlotB_ )
+{
+    // 1. 4 個技能欄位 → 固定的 stateID
+    int iNormalStateID = aNormalSkillStateID[ iSlotIndex_ ];   // USI_SPECIAL_ATTACK_1..4
+    int iHyperStateID  = aHyperSkillStateID [ iSlotIndex_ ];   // USI_SPECIAL_ATTACK_HYPER_1..4
+
+    // 2. 依 SKILL_TYPE 決定「用哪一組 callback」
+    switch( pSkillTemplet->m_eType )
+    {
+    case ST_BUFF:   // 「ANSI_COMMON_BUFF」+ COMMON_BUFF_FrameMove/_EventProcess，然後 return
+    case ST_ACTIVE: case ST_SPECIAL_ACTIVE: case ST_HYPER_ACTIVE_SKILL:
+                    // 落到下面的 per-skill switch
+    }
+
+    // 3. 依 SKILL_ID 綁定 Lua 動作表與三個 callback
+    switch( eSkillID_ )
+    {
+    case SI_SA_AN_VOID_BREAKER:
+        m_LuaManager.MakeTableReference( "ANSI_SA_AN_VOID_BREAKER", normalStateData.stateID );
+        normalStateData.StateInit     = SET_CB_FUNC( CX2GUAdd, ANSI_SA_AN_VOID_BREAKER_Init );
+        normalStateData.OnFrameMove   = SET_CB_FUNC( CX2GUAdd, ANSI_SA_AN_VOID_BREAKER_FrameMove );
+        normalStateData.OnEventProcess= SET_CB_FUNC( CX2GUAdd, ANSI_SA_AN_VOID_BREAKER_EventProcess );
+        break;
+    }
+}
+```
+
+**`SKILL_ID` 與 Lua 表名的命名規則**：把 `SI_` 前綴換成**角色專屬前綴**——
+
+| 角色 | 類別 | 前綴 | `SKILL_ID` 範例 | Lua 表名 |
+|---|---|---|---|---|
+| Add | `CX2GUAdd` | `ANSI_` | `SI_SA_AN_VOID_BREAKER` | `ANSI_SA_AN_VOID_BREAKER` |
+| Ara | `CX2GUAra` | `ASI_` | `SI_SA_ARA_TEMPEST_DANCE` | `ASI_SA_ARA_TEMPEST_DANCE_START` |
+| Chung | `X2GUChung` | `CSI_` | | |
+| Elsword | `X2GUElsword_SwordMan` | `ESSI_` | | |
+| Eve | `X2GuEve` | `ENSI_` | | |
+| Lire (Rena) | `X2GULire_ElvenRanger` | `LESI_` | | |
+| Raven | `X2GURaven` | `RSI_` | | |
+| EL / VioletMage | `X2GUEL` / `X2GUArme_VioletMage` | `ESI_` / `AVSI_` | | |
+
+⚠️ **這個規則是「慣例」不是「保證」**：實測 336 個 `case SI_* → MakeTableReference` 配對中，
+只有 **125 個（37%）** 符合規則。其餘是後綴變化（`_START` / `_READY`）、
+縮寫不一致（`SI_A_AM_*` → `ASI_A_ARA_*`）、或整表改用別名
+（`SI_ETC_WS_COMMON_LOVE` → `ANSI_THROW_ITEM`）。
+⇒ **重寫時必須把「技能 → Lua 表名」做成**明確對照表**，不能靠字串變換產生。**
+
+#### 3.8.4 全部 Lua 動作表的規模（實測）
+
+`MakeTableReference` 的字面量表名（`X2Lib/*.cpp`）：
+
+| 前綴 | 角色 | 筆數 |
+|---|---|---|
+| `CSI_` | Chung | 391 |
+| `LESI_` | Lire / Rena | 289 |
+| `ESSI_` | Elsword | 274 |
+| `AVSI_` | Arme / VioletMage | 245 |
+| `RSI_` | Raven | 243 |
+| `ENSI_` | Eve | 229 |
+| `ESI_` | EL | 227 |
+| `ASI_` | Ara | 201 |
+| `ANSI_` | Add | 174（另 19 個 `SI_`） |
+| `RVC_` / `RBM_` / `RRF_` / `RWT_` / `ABM_` | Raven 的連段/普通攻擊 | 32 / 6 / 5 / 2 / 2 |
+| **合計呼叫 / 唯一表名** | | **2,339 / 1,964** |
+
+⇒ **1,964 個唯一的 Lua 動作表**，全部**不在 repo 內**（`grep -rl "ANSI_" --include=*.lua` = 0 命中）。
+它們在 `.kom` 內的客戶端腳本裡，屬於 **`04` 卷 §7.2 那 913 個之外的「資料型 Lua」**。
+
+#### 3.8.5 ⚠️ Lua 表查不到時**靜默失敗**
+
+```cpp
+// LuaCommon/KLuaManager.cpp:459
+bool KLuaManager::MakeTableReference( const char* pszName, int iInRef_, bool bLogOutput )
+{
+    if ( iInRef_ < 0 ) return false;
+    if ( Get(pszName) == true )        // lua_getglobal / lua_gettable
+    {
+        if ( lua_istable(...) != 0 )
+        {
+            lua_rawseti( ..., iInRef_ + 1 );   // ← 注意：索引 +1
+            return true;
+        }
+        ...
+    }
+    return false;
+}
+```
+
+三個必須注意的點：
+
+1. **回傳值**：`X2Lib` 全 repo **沒有任何地方檢查 `MakeTableReference` 的回傳值**
+   （實測 `if( ... == false )` 對它 0 命中）。⇒ **Lua 表名打錯 = 該技能永遠不動，且不報錯。**
+2. **索引是 `iInRef_ + 1`**：Lua 陣列從 1 起算，所以 `stateID = 0` 會存在 `[1]`。
+   ⇒ **`stateID` 不能直接用 Lua 端讀；跨層對照必須 `±1`。**
+3. **`bLogOutput` 參數存在但上面那條路徑沒用到**（`Get()` 不帶 log）。
+   ⇒ 正式版（非 debug）下**完全沒有診斷資訊**。
+
+#### 3.8.6 `SLV_MAX_LEVEL = 30` 與「靜默回 0」的設計
+
+`KncWX2Server/Common/X2Data/XSLSkillTree.h:1514`：
+
+```cpp
+enum SKILL_LEVEL_VALUE { SLV_MASTER_LEVEL = 20, SLV_MAX_LEVEL = 30 };
+
+const float GetSkillAbilityValue( SKILL_ABILITY_TYPE eType, int iSkillLevel ) const
+{
+    if ( m_mapSkillAbility.empty() )            return 0.f;
+    auto it = m_mapSkillAbility.find( eType );
+    if ( m_mapSkillAbility.end() == it )        return 0.f;
+    if ( it->second.size() != SLV_MAX_LEVEL )   return 0.f;   // ← 長度不是 30 就整組失效
+    if ( iSkillLevel > SLV_MAX_LEVEL ) iSkillLevel = SLV_MAX_LEVEL;
+    return (float)it->second[ iSkillLevel - 1 ];
+}
+```
+
+而載入時的檢查是（`XSLSkillTree.cpp:621`）：
+
+```cpp
+if( vecSkillAbility.empty() != false && vecSkillAbility.size() != SkillTemplet::SLV_MAX_LEVEL )
+```
+
+⚠️ **這個條件寫錯了**：`empty() != false` 等於 `empty() == true`，
+所以只有「**空陣列**」才會檢查長度。**長度 1..29 的非空陣列會被無聲接受**，
+然後在 `GetSkillAbilityValue` 裡因為 `size() != 30` **整組回 0**。
+
+⇒ **行為**：Lua 若只寫了 10 級資料（Excel 的 `SkillTable` 正好是 **10 列/技能**，
+而 `SLV_MAX_LEVEL` 是 **30**），這個技能的 **`SA_*` 加成全部變成 0**，不報錯。
+⇒ 重寫時必須把這個「10 vs 30」的落差當成**明確的資料契約**處理，不能沿用 `!=30 → 0`。
+
+#### 3.8.7 重寫檢查清單（技能）
+
+| 檢查 | 舊系統狀態 | 新系統必須 |
+|---|---|---|
+| `SKILL_ID` 編號 | 兩套並存（NEW 生效） | **只保留一套**，且記錄舊→新映射 |
+| Excel `ID` 欄 | 用舊編號（對 NEW 0%） | 從 `ID_ENUM` 重新產生 |
+| 技能 → Lua 表名 | 37% 符合命名規則 | **明確對照表**（1,964 筆） |
+| Lua 表缺失 | 靜默、（正式版無 log） | **啟動時驗證**，缺表即報錯 |
+| `stateID` 索引 | Lua 端 `+1` | 明確定義 `0-based` vs `1-based` 邊界 |
+| 技能等級上限 | `SLV_MAX_LEVEL=30` vs Excel 10 列 | 統一，且**長度不符要報錯** |
+| `SA_*` 陣列長度檢查 | `empty() && size()!=30`（寫錯） | `size() != N` 就報錯 |
+
+---
+
 ## 4. 場景與地形（`CX2World`）
 
 ### 4.1 職責
