@@ -838,6 +838,6 @@ test('data042.kom header', async () => {
 | `.dsn` 檔 | 519 | `08_database.md` |
 | 資料庫 | 21 個 | `08_database.md` |
 | 資產 `.kom` | 173 個 / 3.01 GB | `04_assets.md` |
-| 客戶端 Lua | 913–914 個引用 | `06_gameplay_client.md` |
+| 客戶端 Lua | **913**（`L"...lua"` 寬字串去重；repo 內 719 個與此無關） | `06_gameplay_client.md` §8 |
 | `.fx` 著色器 | 3 個 / 1,647 行 | `06_gameplay_client.md` |
 | `technique` 數 | 19（程式碼 `RT_END`）；倉庫 `.fx` 僅 14 | `06_gameplay_client.md` |

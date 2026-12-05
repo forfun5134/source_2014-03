@@ -737,8 +737,38 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 
 ### 7.2 客戶端 Lua 腳本清單
 
-`X2Lib/*.cpp` 中 `LoadLuaTinker` 引用的 `.lua` 共 **913 個不同檔名**（含所有 `DLG_*` UI 定義）。
-主要分類：
+`X2Lib/*.cpp` 中以 **寬字串字面值 `L"....lua"`** 出現的 `.lua` 共 **913 個不同檔名**
+（`grep -rhoE 'L"[A-Za-z0-9_.\\-]+\.lua"' X2Lib --include=*.cpp | sort -u`）。
+這是**客戶端會實際嘗試載入的腳本全集**；它們**不在 repo 內**，而是打包在 `dataXXX.kom` 中。
+
+**口徑說明（很容易對不上數字，先講清楚）**：
+
+| 量測方式 | 數量 | 說明 |
+|---|---|---|
+| `L"...lua"` 寬字串字面值（`X2Lib/*.cpp`） | **913** | ★ 本規格採用這個數字 |
+| 同上，不分大小寫去重 | 913 | 沒有僅大小寫不同的重複檔名 |
+| 一般 `"..."`（窄字串）字面值（含 `.h`） | 919 | 多出的 6 個是 `Config_*` 分支／測試檔，以 `char*` 傳入 |
+| **repo 內實際存在的** `.lua`（排除 `luajitLib/`） | **308** | 只有伺服器腳本與工具腳本，**不含** 913 個客戶端腳本 |
+
+⇒ **`719`（repo 內 `.lua` 總數，含 `luajitLib/` 的 18 個）** 與 **`913`（客戶端會載入的腳本）**
+是兩個完全不同的集合，**前者不是後者的子集**：
+* repo 內的 308 個絕大多數是 `KncWX2Server/ServerResource/` 的**伺服器**腳本
+  （頂層 **75** + `CN` 74 / `EU` 79 / `JP` 86 / `TW` 77 / `US` 74 = **465** 個，語系目錄是同一組檔案的翻譯副本）
+  與 `GameServer/RobotPattern/` 的機器人行為腳本（**35** 個）、各伺服器 `config/<REGION>/` 共 **90** 個設定。
+* 913 個客戶端腳本**一個都沒進 repo** —— 它們只存在於 `.kom`。
+* 兩者僅 **5 個檔名重疊**：`Config.lua`、`DLG_Login_Back.lua`、`DLG_Login_Front.lua`、
+  `DLG_Map_Village.lua`、`UI_Control_Sound.lua`（同名的不同內容，客戶端版本才是遊戲用的）。
+
+**913 的組成（依檔名前綴）**：
+
+| 前綴／類別 | 數量 | 備註 |
+|---|---|---|
+| `DLG_*` | **681** | UI 對話框定義，佔 74.6% |
+| `Config*` | **37** | `Config_TW_SERVICE.lua`、`Config_HK_SERVICE.lua`、各語系 `_Internal` / `_Test` 變體 |
+| 角色技能表 | **5** | `ELSWORD_SWORDMAN`、`RAVEN_FIGHTER`、`EVE_NASOD`、`CHUNG_IRON_CANNON`、`ARA_MARTIAL_ARTIST` —— ⚠️ **AISHA 與 RENA 沒有專屬檔案**，她們的技能表併在 `SkillData.lua` / `NewSkillTemplet.lua` 內 |
+| 其他資料／系統腳本 | **190** | 道具、技能、任務、世界、商店、字串等 |
+
+**主要分類：
 
 | 類別 | 範例 |
 |---|---|
@@ -750,9 +780,9 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 | 任務 | `FieldQuest.lua`、`FieldSubQuest.lua`、`AccountQuest.lua` |
 | 世界 | `WorldData.lua`、`Area.lua` |
 | 商店 | `CashShopCategory.lua`、`CashShopItemList.lua` |
-| UI | `DLG_*`（約 76+ 個，如 `DLG_Cash_Shop_Mainpage.lua`） |
+| UI | `DLG_*`（**681 個**，如 `DLG_Cash_Shop_Mainpage.lua`）；這是最大宗，佔全部 74.6% |
 | 系統 | `GameOptions.lua`、`StringFilter.lua`、`PlayerID.lua`、`Book_Table.lua` |
-| 角色 | `ELSWORD_*.lua`、`AISHA_*.lua`、`RENA_*.lua`、`RAVEN_*.lua`、`EVE_*.lua`、`CHUNG_*.lua`、`ARA_*.lua` |
+| 角色 | 僅 5 支：`ELSWORD_SWORDMAN`、`RAVEN_FIGHTER`、`EVE_NASOD`、`CHUNG_IRON_CANNON`、`ARA_MARTIAL_ARTIST`；AISHA / RENA 無專屬檔 |
 
 ### 7.3 Lua ↔ C++ 綁定介面（規模）
 
@@ -783,7 +813,7 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 1. **資料型 Lua**（`Item.lua`、`SkillData.lua`、`Enum.lua`）→ 在 Bun 端用嵌入式 Lua VM 執行一次，
    把結果轉成 JSON/TS 型別，快取。這類腳本只呼叫 `Table:AddRow{...}` 形式的建構子，容易沙箱化。
 2. **行為型 Lua**（NPC AI、副本腳本、UI 邏輯）→ **改寫成 TypeScript**，以 Lua 的結構為對照。
-   這是必要的人工工作，但只針對實際用到的腳本（非全部 913 個）。
+   這是必要的人工工作，但只針對實際用到的腳本（非全部 913 個；其中 681 個是純 UI 版面定義，可自動轉換）。
 
 沙箱規則：
 - 停用 `os`、`io`、`loadfile`、`dofile`、`require`。

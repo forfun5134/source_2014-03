@@ -462,14 +462,49 @@ float CX2DamageManager::CalcHitDodgePercent( CX2GameUnit* pAttacker, CX2GameUnit
 }
 ```
 
-**判定端**（`X2DamageManager.cpp:1467` 等 8 處）：
+**判定端**（`X2DamageManager.cpp:1448`、`:1766`、`:2157`、`:2384` 四處，各自又有
+`DUNGEON_ITEM` 的兩種分支 ⇒ 實際 8 個呼叫點）：
 
 ```cpp
+float fHitPercent = CalcHitDodgePercent( pAttacker, pDefender );
+#ifdef UPGRADE_RAVEN
+    if( pDamageData->m_bNoMiss == true )  fHitPercent = 1.f;   // ★ 覆寫，不是「跳過判定」
+#endif
 if ( pDefender->GetRandomFloat( CKTDXRandomNumbers::SRO_HIT_DODGE ) > fHitPercent )
-    bMiss = true;      // 音效/特效走 miss 分支
+    bMiss = true;
 ```
 
-⇒ **語意是「`fHitRate` 是命中機率，範圍 0~1」**，用 `>`（不是 `>=`）比較。
+⇒ **語意是「`fHitRate` 是命中機率」**，用 `>`（不是 `>=`）比較。
+`m_bNoMiss` 來自 Lua 的 `NO_MISS`（`X2DamageManager.cpp:368`），
+它是把 `fHitPercent` **覆寫成 1.0**（而 1.0 仍可能 miss，見下方第 2 點）。
+
+**miss 的表現方式**（`X2DamageManager.cpp:1507`、`:1826`、`:2219`、`:2422` 四處完全相同的片段）：
+
+```cpp
+if ( bCheckMiss == true )
+{
+    D3DXVECTOR3 numPos = pDefender->GetBonePos( pDefender->GetHeadBoneName().c_str() );
+    numPos.y += 70.0f;
+    g_pX2Game->GetMajorParticle()->CreateSequence( (CKTDGObject*)pDefender, L"EvasionHit01", numPos );
+    /*
+    if( NULL != g_pData->GetPicChar() )
+        g_pData->GetPicChar()->DrawText( L"Miss!", numPos, ... );   // ★ 已被註解掉
+    */
+    pDamageData->reActResult = CX2DamageManager::RT_NO_DAMAGE;
+    // GUILD_SKILL_PART_2: 攻守雙方都觸發 SI_GP_COMMON_CHANCE_TO_REVERSE
+}
+```
+
+⇒ **原版沒有「Miss」字樣**，只有 `EvasionHit01` 粒子序列，掛在**頭部骨骼 + 70 單位**的高度。
+`reActResult` 被改成 `RT_NO_DAMAGE`，所以後續所有「依 `reActResult` 分支」的邏輯
+（擊退、浮空、鏡頭震動）都會走無傷害路徑 —— 這是重寫時不可省略的副作用。
+
+⚠️ **`DUNGEON_ITEM` 的「補血攻擊無視閃避」分支**（`:1454-1472`、`:2394-2410`）：
+若這次傷害帶有 `m_fHpPercentUp > 0`、`m_fMpPercentUp > 0`，
+或 `SERV_CHUNG_TACTICAL_TROOPER` 下的 `m_fIncreaseMP > 0`，
+則**直接把 `bMiss` 設為 `false`、完全不抽隨機數**。
+⇒ 這對「亂數狀態」有副作用：這一擊**不會推進防禦者的亂數游標**。
+重寫時若為了「統一流程」而在這條分支也抽一次亂數，會讓後續所有命中判定錯位一格。
 
 ⚠️ **五個必須保留的細節**：
 
@@ -488,6 +523,34 @@ if ( pDefender->GetRandomFloat( CKTDXRandomNumbers::SRO_HIT_DODGE ) > fHitPercen
 5. **隨機源是防禦者的**：`pDefender->GetRandomFloat(SRO_HIT_DODGE)` ——
    索引 `m_usRandomTableIndex` 是**每個單位各自持有**（`X2GUUser.h:844`，`rand()%32000` 初始化後由伺服器同步）。
    ⇒ 同一場戰鬥中，不同防禦者用不同的隨機子流；這是 PvP 可重現性的關鍵。
+6. **`SRO_HIT_DODGE` 這個 offset 的值是 `2`，不是 `0`**（`KTDXLIB/KTDXRandomNumbers.h:10-11`）：
+
+   ```cpp
+   enum SPECIAL_RANDOM_OFFSET {
+       SRO_ATTACK_CRITICAL = 1,
+       SRO_HIT_DODGE,            // = 2
+       SRO_BONE_SHIELD,          // = 3
+       SRO_ATTACK_SPEED_UP,      // = 4
+       SRO_ICE_NOVA,             // = 5
+   };
+   ```
+
+   設計意圖（原始碼註解）：同一擊若同時「爆擊 5%」與「命中 5%」，兩者會永遠同時成立；
+   用**固定 offset 錯開**就能得到（近似）獨立的判定。⇒ 命中判定讀 `table[idx + 2]`，
+   爆擊讀 `table[idx + 1]`。
+7. **亂數表的值域是 `0..31999` 的整數排列，不是連續浮點**（`KTDXRandomNumbers.cpp:3-6`、`:30-49`）：
+
+   ```cpp
+   GetRandomFloat(i) = s_RandomTable[i % 32000] / 32000.0f;   // ⇒ [0, 0.99997]
+   GetRandomInt(i)   = (int)( s_RandomTable[i % 32000] / 32000.0f * 100.f );  // ⇒ [0, 99]
+   ```
+
+   ⚠️ 兩個必須照抄的細節：
+   * **`GetRandomFloat` 的最大值是 `31999/32000 = 0.99996875`，永遠到不了 1.0**
+     （表是 0..31999 的排列）。⇒ `fHitRate = 1.0` 時仍可能 miss
+     （機率 `1/32000 ≈ 0.0031%`），這是**原始行為**，不要「修正」成永遠命中。
+   * **`GetRandomInt` 是 `0..99` 的整數，不是 `0..100`**；`MIN_PROBABILITY_RATE = 2/32000`
+     是「兩格」的解析度（0.00625%），即最小可表示的機率。
 
 ### 3.5 附加傷害（`ExtraDamageData::GetCalcPerDamage`）
 
@@ -940,33 +1003,38 @@ WebGPU 必須用 `color: { srcFactor: 'zero', dstFactor: 'zero', operation: 'add
 世界內 UI（血條、傷害數字、名稱）用 WebGPU sprite batch。
 
 **`DLG_*.lua` 的再利用**：這些檔案是「座標 + 貼圖 + 事件名」的宣告式資料，
-可以寫一個轉換器把 `DLG_*.lua` → JSON → styled-components / CSS。
-
----
+可以寫一個轉換器把 `DLG_*.lua` → JSON → styled-components / CSS（詳見下一節）。
 
 ## 8. 客戶端 Lua（913 個檔案）
 
-**實測**：`X2Lib/*.cpp` 內引用了 **914 個不同的 `.lua` 檔名**。
+**實測口徑**：`X2Lib/*.cpp` 中以**寬字串字面值 `L"...lua"`** 出現的 `.lua` 共
+**913 個不同檔名**（不分大小寫）。這才是「客戶端會載入的腳本」的正確數字。
+
+> ⚠️ 三個容易搞混的數字：
+> * **913** —— `L"...lua"` 寬字串字面值（本節採用）。
+> * **919** —— 同一批再加窄字串 `"..."`（含 `.h`），多出 6 個以 `char*` 傳入的 `Config_*` 變體。
+> * **719** —— **repo 內** `.lua` 檔案總數（含 `luajitLib/` 18 個）。**與 913 無關**，
+>   幾乎全是伺服器腳本（見 `04_assets.md` §7.2）。
+
 這些 Lua **不在倉庫中**，全部打包在 `dataXXX.kom` 裡。
 
-分類：
+**實測分類（依檔名前綴，總和 = 913）**：
 
-| 前綴 | 數量（約） | 用途 |
+| 前綴 | 數量 | 用途 |
 |---|---|---|
-| `DLG_*` | ~400 | UI 面板定義 |
-| `Config_*` | 40+ | 各地區/環境的設定（`Config_TW_SERVICE.lua` 等） |
-| `*_SKILL.lua` / `SkillData.lua` | ~20 | 技能定義 |
-| `ITEM_*` / `Item.lua` | ~10 | 道具 |
-| `Dungeon_*` / `Map*.lua` | ~30 | 地圖與副本 |
-| `Effect_*` / `Particle_*` | ~50 | 特效 |
-| 角色職業（`ELSWORD_*.lua`、`ARA_MARTIAL_ARTIST.lua`…） | ~30 | 職業專屬連段/狀態 |
-| 其他 | 剩餘 | 雜項 |
+| `DLG_*` | **681** | UI 面板／對話框定義（**74.6%**） |
+| `Config*` | **37** | 各地區/環境的設定（見下方矩陣） |
+| 角色職業表 | **5** | `ELSWORD_SWORDMAN`、`RAVEN_FIGHTER`、`EVE_NASOD`、`CHUNG_IRON_CANNON`、`ARA_MARTIAL_ARTIST` |
+| 其他資料／系統腳本 | **190** | 道具、技能、任務、世界、商店、字串、特效等 |
 
-**`Config_<REGION>_<ENV>.lua` 的完整矩陣**（實測）：
+⚠️ **AISHA 與 RENA 沒有專屬的職業腳本檔**，她們的連段／技能資料併在
+`SkillData.lua` / `NewSkillTemplet.lua` 內。重寫時不要假設「一個角色一個檔」。
+
+**`Config_<REGION>_<ENV>.lua` 的完整矩陣**（實測 37 個檔案，`<REGION>_<ENV>` 兩軸）：
 
 ```
-Config.lua
-Config_SERVICE.lua          Config_TEST.lua          Config_INTERNAL.lua
+Config.lua                  ← 不含地區的基底
+Config_SERVICE.lua          Config_TEST.lua          Config_INTERNAL.lua      ← 無地區的三個
 Config_TW_SERVICE.lua       Config_TW_TEST.lua       Config_TW_INTERNAL.lua
 Config_HK_SERVICE.lua       Config_HK_TEST.lua       Config_HK_INTERNAL.lua
 Config_JP_SERVICE.lua       Config_JP_OPENTEST.lua   Config_JP_INTERNAL.lua
@@ -980,8 +1048,14 @@ Config_IN_SERVICE.lua       Config_IN_TEST.lua       Config_IN_INTERNAL.lua
 Config_EU.lua               Config_EU_TEST.lua       Config_EU_INTERNAL.lua
 ```
 
-⇒ **36 個組態檔**，`<REGION>_<ENV>` 兩軸。新架構用一份 JSON schema + 環境變數覆蓋，
-不再需要 36 個檔案。
+⇒ **37 個組態檔**（1 基底 + 3 無地區 + 11 地區 × 3）。
+注意不一致處：`Config_EU.lua`（無 `_SERVICE`）、`Config_JP/US/BR/ID/PH` 用 `OPENTEST`/`OPEN_TEST`
+而非 `TEST` —— 這些是**檔名層級的例外**，用程式生成時必須逐個白名單，不能靠正則推導。
+新架構用一份 JSON schema + 環境變數覆蓋，不再需要 37 個檔案。
+
+**`DLG_*.lua` 的再利用**：681 個檔案都是「座標 + 貼圖 + 事件名」的宣告式資料，
+**不是可執行的 UI 邏輯**。可以寫一個轉換器把 `DLG_*.lua` → JSON → CSS/DOM，
+這 681 個是全套腳本中**唯一能 100% 自動轉換**的部分（見 `09` 的 UI 章節）。
 
 ---
 

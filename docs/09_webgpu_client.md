@@ -129,6 +129,85 @@ Renderer
  └─ Present
 ```
 
+### 3.1.1 ⚠️ 管線必須以 **19 個 technique** 為 key（不是 repo 內 `.fx` 的 14 個）
+
+**這是重寫時最容易少做一半的地方。** 執行期載入的 `XRenderer.fx` **不在 repo 內**
+（它在 `dataXXX.kom` 裡），repo 內的 `X2Viewer/dat/System/FX/XRenderer.fx` 只是
+**除錯用的部分副本，只有 14 個 technique**。真正的數量來自 C++ 端：
+
+```cpp
+// KTDXLIB/KTDGXRenderer.cpp:1193-1199 — 載入特效時「逐一」取得每個 technique
+for( int i = 0; i < RT_END; i++ ) {
+    m_ahTechniques[ i ] = m_pEffect->GetTechniqueByName(
+        CKTDGXRenderer::GetRenderTypeTechniqueName( CKTDGXRenderer::RENDER_TYPE( i ) ) );
+    ASSERT( m_ahTechniques[ i ] != NULL );      // ★ 任何一個取不到就 assert
+}
+```
+
+`RENDER_TYPE`（`KTDGXRenderer.h:8-36`）共 **19** 個值，名稱表在 `KTDGXRenderer.cpp:16-52`：
+
+| # | 列舉 | technique 名稱 | 混合相關 |
+|---|---|---|---|
+| 0 | `RT_REAL_COLOR` | `REAL_COLOR` | 不透明 |
+| 1 | `RT_CARTOON_BLACK_EDGE` | `CARTOON_BLACK_EDGE` | 2 pass：本體 + 黑邊 |
+| 2 | `RT_CARTOON_COLOR_EDGE` | `CARTOON_COLOR_EDGE` | 2 pass：本體 + 彩色邊 |
+| 3 | `RT_CARTOON` | `CARTOON` | 不透明（toon ramp） |
+| 4 | `RT_ADD_CARTOON_BLACK_EDGE` | `ADD_CARTOON_BLACK_EDGE` | **加法** + 黑邊 |
+| 5 | `RT_ADD_CARTOON_COLOR_EDGE` | `ADD_CARTOON_COLOR_EDGE` | **加法** + 彩邊 |
+| 6 | `RT_ADD_CARTOON` | `ADD_CARTOON` | **加法** |
+| 7 | `RT_BLACK_EDGE` | `BLACK_EDGE` | `{zero,zero}`、`CullMode=CW` |
+| 8 | `RT_COLOR_EDGE` | `COLOR_EDGE` | `{zero,zero}`、`CullMode=CW`、彩色 |
+| 9-16 | `RT_LIGHT_FLOW_WORLD_X/Y/Z/POINT`、`RT_LIGHT_FLOW_LOCAL_X/Y/Z/POINT` | 同名 | `SrcAlpha` / **`DestAlpha`** |
+| 17 | `RT_CARTOON_FADE` | `CARTOON_FADE` | **淡出**（靠 `g_Color.a`，非 blend state） |
+| 18 | `RT_CARTOON_FADE_NONTEX` | `CARTOON_FADE_NONTEX` | **淡出**、無貼圖 |
+
+**必須照抄的三組語意**：
+
+1. **`ADD_CARTOON*`（4/5/6）是加法混合**，用於發光／能量體／Buff 光環。
+   ⚠️ **三者的參數設定與 `CARTOON` 完全相同**（`KTDGXRenderer.cpp:498-499` 共用同一個 `case`），
+   差別**只在 `.fx` 內的 `pass` blend state**。⇒ WebGPU 的 pipeline **必須分成兩條**
+   （`ADD_CARTOON` 一條加法、`CARTOON` 一條不透明），不能因為「C++ 參數一樣」就合併。
+   WebGPU 對應 `{ srcFactor:'src-alpha', dstFactor:'one', operation:'add' }`。
+   若誤做成一般 alpha 混合，所有發光效果會變成灰濁色塊。
+   （`ADD_CARTOON_BLACK_EDGE` / `ADD_CARTOON_COLOR_EDGE` 同理：本體加法 + 第二個 pass 黑邊/彩邊。）
+2. **`CARTOON_FADE*`（17/18）的「淡出」是靠 `g_Color` 的 alpha，不是靠 technique 的 blend state。**
+   ⚠️ 這點很容易寫錯：`KTDGXRenderer.cpp:418-420` 把 `RT_REAL_COLOR`、
+   `RT_CARTOON_FADE`、`RT_CARTOON_FADE_NONTEX` **歸在同一個 `case` 分支**，
+   只呼叫 `SetColor(InRenderParam_.color)` —— 三者**共用同一組 render state**（`akStates`，不透明）。
+   差別只在 `XRenderer.fx` 內部的 pixel shader 是否把 `g_Color.a` 乘進輸出。
+   ⇒ **不要**替 `CARTOON_FADE*` 另外配一個 alpha-blend 管線；要改成
+   「同一條不透明管線 + uniform `color.a`」，否則會多出排序問題與深度衝突。
+   使用的客戶端位置：`X2GUNPC.cpp:23433`、`X2GUUser.cpp:6936`、
+   `X2GUArme_VioletMage.cpp:19748`、`X2GUChung.cpp:21668`。
+   **repo 內的 `.fx` 副本沒有這兩個 technique** —— 只看 repo 會漏掉。
+3. **`LIGHT_FLOW_*`（9-16）用 `DestAlpha` 當目標因子**（`D3DBLEND_DESTALPHA`），
+   不是 `InvSrcAlpha`。這 8 個是「光流沿軸向掃過」的效果（世界座標系 4 個 + 模型局部座標系 4 個）。
+
+**WebGPU 的 pipeline key 必須包含**：
+
+```ts
+interface PipelineKey {
+  technique: RenderTechnique;   // 19 個值
+  vertexFormat: 'skinned' | 'static' | 'terrain' | 'sprite';
+  numBones: 0 | 1 | 2 | 3 | 4;  // 見 §3.3 的 vsArray[5]
+  cartoonTexType: number;       // CTT_*，10 個（§3.4）
+  blend: BlendMode;             // technique 已決定，但 ADD_* 與非 ADD_* 必須分開 → 保留在 key 內以防日後擴充
+  cullMode: 'none' | 'front' | 'back';
+  // ⚠️ 同一 technique 的不同 edge 色（BLACK / COLOR）已是不同 technique，不需再入 key
+  depthWrite: boolean;
+  alphaTest: boolean;
+}
+```
+
+⇒ 理論上限 `19 × 4 × 5 × 10 = 3,800` 個管線，但實際常用組合約 **120–160 個**
+（`LIGHT_FLOW_*` 只用 terrain/static、`CARTOON_FADE*` 不用 numBones=0）。
+**啟動時先建立這 19 個 technique 的「代表管線」，其餘按需建立**，
+並在 `PipelineCache` 中以完整的 `PipelineKey` 為 key —— **不要**只用 `technique` 當 key。
+
+**驗收方式**：載入任一角色 KSM 並遍歷所有 `RenderParam.renderType`，
+斷言 `GetTechniqueByName` 等價的查表在 19 個值上都回傳非 null。
+少一個就會在 `ASSERT( m_ahTechniques[i] != NULL )` 對應處整個渲染器載入失敗。
+
 ### 3.2 頂點格式（對應 `VS_INPUT`）
 
 ```ts
@@ -1424,6 +1503,22 @@ export class InputSystem {
 **為什麼混合**：
 - 背包、技能樹、任務列表需要**大量文字 + 捲動 + 輸入框** ⇒ HTML 是最佳解。
 - 血條、傷害數字需要**跟隨 3D 物件** ⇒ 必須在 canvas 內。
+
+⛔ **世界內 UI 不可以自己算「這次有沒有命中」** —— 這是重寫時極常見的錯誤。
+命中／閃避的結果**只有一個來源**：伺服器或權威端傳來的 `DamageData`。
+若在客戶端重算 `CalcHitDodgePercent()`（例如為了搶先顯示傷害數字），會踩到三個坑：
+
+1. **`fHitPercent` 沒有 clamp**，可以 > 1 或 < 0（見 `06_gameplay_client.md` §3.4 第 2 點）。
+2. **亂數表最大只有 `0.99996875`**，所以 `fHitPercent = 1.0` 仍有約 `1/32000` 的機率 miss
+   （`06` §3.4 第 7 點）—— 客戶端重算時若「順手」夾成 1.0 並用 `>=` 比較，結果會與權威端不一致。
+3. **`DUNGEON_ITEM` 的補血攻擊分支不抽亂數**，會影響後續所有判定的游標位置（`06` §3.4 ⚠️ 段）。
+
+⇒ 正確做法：傷害數字／`EvasionHit01` 特效**一律由收到的 `DamageData` 驅動**；
+客戶端的預測只作用在「位移與動畫」，不作用在「命中與傷害」。
+`EvasionHit01` 是原始碼硬編碼的 miss 序列粒子（`X2DamageManager.cpp:1507`/`:1826`/`:2219`/`:2422` 四處相同），
+掛在 `GetHeadBonePos() + 70.0f` 的高度；`"Miss!"` 文字繪製在四處都已被註解掉，
+⇒ **原版沒有「Miss」字樣**，只有粒子。另外 miss 會把 `reActResult` 設成 `RT_NO_DAMAGE`，
+所以擊退／浮空／鏡頭震動都不會發生（詳見 `06_gameplay_client.md` §3.4）。
 
 ### 10.2 座標同步
 

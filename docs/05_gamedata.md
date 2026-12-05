@@ -20,7 +20,7 @@
 |---|---|---|
 | **企劃 Excel / Access** | `ScriptData/`（81 MB，30 個檔） | 人工編輯的**權威來源**（source of truth） |
 | **執行期 Lua** | `KncWX2Server/ServerResource/`（75 個 `.lua` + 6 個語系目錄） | 伺服器實際載入的**產物** |
-| **客戶端 Lua** | 打包在 `dataXXX.kom` 內（`Item.lua`、`SkillData.lua`、`DLG_*.lua` 等 913 個） | 客戶端顯示用 |
+| **客戶端 Lua** | 打包在 `dataXXX.kom` 內（`Item.lua`、`SkillData.lua`、`DLG_*.lua` 等 **913** 個；其中 681 個是 `DLG_*`） | 客戶端顯示用 |
 
 流程（推得，因為匯出器不在原始碼中）：
 
