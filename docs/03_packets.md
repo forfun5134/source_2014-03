@@ -1771,8 +1771,24 @@ typedef u_short  KEGS_EXIST_FIRST_SELECT_UNIT_REWARD_NOT;
 typedef float    KEGS_REMAINING_PLAY_TIME_NOT;     // 注意：payload 就是裸 float
 ```
 
-用 regex 找 `DECL_PACKET` 會**完全漏掉**這些訊息。實測 6 個封包標頭共有 **415 個**
-「`typedef` 出 `K` 開頭名稱」的宣告，指向 **191 種**不同型別。分佈：
+用 regex 找 `DECL_PACKET` 會**完全漏掉**這些訊息。
+
+**範圍定義**（6 個封包標頭）：`Common/ClientPacket.h`、`ServerPacket.h`、`CommonPacket.h`，
+加上 `Common/OnlyGlobal/Packet/` 下的 `ServerPacket_Global.h`、`ClientPacket_Global.h`、
+`CommonPacket_Global.h`。
+
+⚠️ **輪次 24 修正**：本節先前寫「**415 個**宣告、指向 **191 種**型別」。
+實測是 **417 個宣告**、**410 個相異名稱**、**192 種**指向型別。
+
+| 度量 | 值 |
+|---|---|
+| `typedef` 宣告**行數** | **417** |
+| 相異**名稱** | **410** |
+| 指向的型別種類 | **192** |
+
+兩者差 7 —— 是 7 組同名重複宣告（見 §8.2.1）。
+
+分佈（依指向型別）：
 
 | 指向的型別 | 數量 | 說明 |
 |---|---|---|
@@ -1786,7 +1802,40 @@ typedef float    KEGS_REMAINING_PLAY_TIME_NOT;     // 注意：payload 就是裸
 | `KQuestAck` | 4 | |
 | `char` | 4 | |
 | `KPacketReason` | 3 | |
-| 其餘 181 種 | 各 1–3 | 大多是「一個包別名成另一個包」 |
+| 其餘 182 種 | 各 1–3 | 大多是「一個包別名成另一個包」 |
+
+#### 8.2.1 ⚠️ 同名 `typedef` 重複宣告：7 組，其中 1 組指向**不同型別**
+
+417 個宣告只有 410 個相異名稱，差的 7 組如下：
+
+| 名稱 | 位置 A | 位置 B | 是否合法 |
+|---|---|---|---|
+| `KEGS_LEAVE_SQUARE_ACK` | `ClientPacket.h:526` `KPacketOK` | `ClientPacket.h:2423` `KPacketOK` | ✅ 同型別重複（合法但冗餘） |
+| `KEGASH_AUTHENTICATION_ACK` | `ServerPacket.h:5188` | `ServerPacket_Global.h:2357` | ✅ 同型別 |
+| `KEGASH_AUTHORIZATION_ACK` | `ServerPacket.h:5189` | `ServerPacket_Global.h:2358` | ✅ 同型別 |
+| `KEGASH_ACCOUNTING_ACK` | `ServerPacket.h:5190` | `ServerPacket_Global.h:2359` | ✅ 同型別 |
+| `KEGASH_GET_GASHPOINT_ACK` | `ServerPacket_Global.h:2047` | `ServerPacket_Global.h:2360` | ✅ 同型別 |
+| `KEGASH_DECREASE_GASHPOINT_ACK` | `ServerPacket_Global.h:2048` | `ServerPacket_Global.h:2361` | ✅ 同型別 |
+| **`KEGS_LEAVE_WEDDING_HALL_REQ`** | `ClientPacket.h:9990` **`KPacketReason`** | `ClientPacket.h:9992` **`KEGS_LEAVE_ROOM_REQ`** | ⚠️ **`#ifdef` 互斥** |
+
+最後一組是**本卷最危險的一筆**：
+
+```cpp
+#ifdef  SERV_OPTIMIZE_MOVE_TO_BATTLEFIELD_LOGIC_FIX
+typedef KPacketReason      KEGS_LEAVE_WEDDING_HALL_REQ;   // 一個 int 的 reason
+#else
+typedef KEGS_LEAVE_ROOM_REQ KEGS_LEAVE_WEDDING_HALL_REQ;  // 完整的離房封包
+#endif
+```
+
+⇒ **同一個 EventID 的 payload 佈局取決於一個「與婚禮無關」的巨集。**
+⇒ 這與 §8.1.5.1「同一事件在不同伺服器綁不同型別」是**同類問題的另一個層次**：
+   前者是「不同接收端型別不同」，這裡是「同一端的型別由編譯旗標決定」。
+⇒ 重寫時**必須先決定這個巨集的值**，否則 `EGS_LEAVE_WEDDING_HALL_REQ` 的 schema 有兩種可能。
+⇒ **TWHK 的答案是**：`ServerDefine.h:3860` `#define SERV_OPTIMIZE_MOVE_TO_BATTLEFIELD_LOGIC_FIX`
+（未被任何 `#undef` 取消）⇒ **這段走 `typedef KPacketReason`**，
+所以 `EGS_LEAVE_WEDDING_HALL_REQ` 的 payload **只有一個 `int` 的理由碼**，
+不是整個 `KEGS_LEAVE_ROOM_REQ`。
 
 ⇒ **`KPacketOK` 一個型別就吃掉 142 個訊息（佔客戶端 1,301 個的 10.9%）。**
 新實作可以用「無 body 的 ACK」單一型別還原，但要保留 EventID 對應。

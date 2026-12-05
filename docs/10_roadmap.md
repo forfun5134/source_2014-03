@@ -839,7 +839,7 @@ test('data042.kom header', async () => {
 | `InputData` bool | 76 個（19 鍵 × 4 態） | `06_gameplay_client.md` |
 | 隨機數表 | 32,000 個 `USHORT` | `09_webgpu_client.md` |
 | SimLayer tick | 1 ms（`WaitForSingleObject`） | `07_server.md` §1.1 |
-| `GSSimLayer` 追加子系統 | 15 個呼叫點；TWHK 實際生效 **12**（3 個巨集未定義） | `07_server.md` §1.2 |
+| `GSSimLayer` 追加子系統 | **16 個呼叫點**；TWHK 實際生效 **9**（7 個不編譯） | `07_server.md` §1.2 |
 | `KActorManager::Tick` 順序 | 走訪 → 先刪 → 後增（新增/刪除延後一輪） | `07_server.md` §1.2 |
 | ODBC 字串上限 | 1,023 bytes / **511 wchar**（固定 1,024 緩衝） | `07_server.md` §8.2.2 |
 | TR 工作執行緒 | 6（TWHK `config_gs_TW_SERVICE.lua:28`；HK 也 6，INT 為 4） | `07_server.md` §1.3 |

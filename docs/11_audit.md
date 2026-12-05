@@ -41,6 +41,8 @@
 | `tools/expand_gsuser_workorders.py` | 把 `KGSUser` 的 7 個優先序組展開成完整 EventID 清單（`--count` 摘要、`--group Pn` 單組） | `07` §5A.4.3 |
 | `tools/audit_case_rebinding.py` | `_CASE` 第二引數的型別改綁：逐站點列出，並按 struct／純量／STL 分類（`--kind`、`--check`） | `03` §8.1.5.2 |
 | `tools/audit_sp_contracts.py` | 無定義檔 SP 的呼叫契約反推（arity、呼叫點、`--detail`、`--conflict`） | `08` §3.10.8 |
+| `tools/audit_simlayer_ticks.py` | `KGSSimLayer::Tick()` 每個呼叫點的 TWHK 編譯判定（`--md` 輸出表格） | `07` §1.2 |
+| `tools/audit_damage_enums.py` | `HIT_TYPE`/`REACT_TYPE`/`EXTRA_DAMAGE_TYPE` 的宣告值數 vs TWHK 生效值數 | `06` §3.2 |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -59,6 +61,8 @@ python3 tools/audit_ifdef_shutdowns.py            # 約 4 秒（--undef / --deta
 python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --group P1）
 python3 tools/audit_case_rebinding.py             # 約 3 秒（--kind STL / --check）
 python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / --conflict）
+python3 tools/audit_simlayer_ticks.py             # <1 秒（--md）
+python3 tools/audit_damage_enums.py               # <1 秒
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**
@@ -150,7 +154,7 @@ python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / -
 | 有 struct 無 handler（**僅 handler 路徑**） | 554 | **A** | 同上｜⚠️ 不等於「死訊息」，見 §2.5 |
 | 有活路徑的訊息（4 條路徑聯集） | **2,651** | **A** | `tools/audit_message_paths.py` |
 | 完全無路徑的訊息 | **729**（637 有現成碼 / 92 無 struct） | **A** | 同上 |
-| `typedef` 別名訊息數 | 415 | **B** | 未全量重跑 |
+| `typedef` 別名訊息數 | **417 宣告 / 410 相異名 / 192 種型別** | **A ↑**（輪次 24 全量重跑；原 415/191） |
 | 同檔兩份 `DECL_PACKET` | 17 組 | **C** | 只有抽驗 `EGS_SELECT_UNIT_ACK` |
 | `MAX_PACKET_SIZE` | 32,768 | **A** | 原始碼常數 |
 | DES/AES 金鑰、SPI 佈局 | 見 `02` §3 | **A** | 原始碼常數 |
@@ -181,7 +185,7 @@ python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / -
 | `08S01` 重送同一句 SQL | 是 | **A** |
 | `QUERY_BUFFER_SIZE` | 4,096（只記 log） | **A** |
 | ODBC 字串讀取上限 | 511 wchar | **A** |
-| `GSSimLayer` 15 呼叫／12 生效 | — | **B** |
+| `GSSimLayer` 呼叫點／TWHK 生效 | **16 呼叫／9 生效** | **A ↑**（輪次 24，`tools/audit_simlayer_ticks.py`；原 B 級「15/12」已修正） |
 | 可執行檔 7 個 | — | **A** |
 
 ### 3.4 資產（`04`）
@@ -194,7 +198,7 @@ python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / -
 | KOM 版本判斷（v0.3） | — | **B** |
 | `data042.kom` 1,964 bytes / 11 成員 | — | **B**（單一取樣） |
 | `.ess` 條目數 4,774 / 30,585 | — | **C** |
-| `STR_ID_*` 30,536 | — | **B** |
+| `STR_ID_*` 30,536 | — | **A ↑**（輪次 24 重跑；grep 得 30,549，差 13 是 `enum STR_ID_DEF1..13` 這 13 個型別名，非字串 ID） |
 
 ### 3.5 遊戲資料（`05` / `06`）
 
@@ -207,7 +211,7 @@ python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / -
 | Excel ID 對舊版 131/141、新版 0/141 | — | **A** |
 | `DropGroup` 27,704 | — | **A** |
 | `SLV_MAX_LEVEL` = 30 vs Excel 10 級 | — | **A** |
-| `HIT_TYPE` 55 / `REACT_TYPE` 24 / `EXTRA_DAMAGE_TYPE` 115 | — | **B** |
+| `HIT_TYPE` **55**（TWHK 生效 49）/ `REACT_TYPE` **23** / `EXTRA_DAMAGE_TYPE` **112** | — | **A ↑**（輪次 24，`tools/audit_damage_enums.py`；原 24/115 錯誤） |
 | 客戶端 Lua 913 個 | — | **B** |
 
 ### 3.6 客戶端渲染（`09`）
@@ -282,6 +286,9 @@ python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / -
 | `08` §0.1 曾寫 DB2 有 68 張表 | ✅ 已改為 71（合計 291） |
 | ~~`09` 引用 `XSkinRenderer.fx` 的 technique 數~~ | ✅ **輪次 19 已解決**：升為 A 級，證據見 §3.6 |
 | `05` 的 `SkillTable` 用「1,412 列」，未區分「1,410 有 ID + 2 表頭」 | ⚠️ 已在 `10` 速查表註明，`05` 正文可再細分 |
+| `REACT_TYPE` 24 / `EXTRA_DAMAGE_TYPE` 115 | ✅ **輪次 24 已修正為 23 / 112**（`06` §3.2） |
+| `typedef` 別名 415 / 191 種 | ✅ **輪次 24 已修正為 417 宣告 / 410 名 / 192 種**（`03` §8.2） |
+| `GSSimLayer` 15 呼叫 / 12 生效 | ✅ **輪次 24 已修正為 16 / 9**（`07` §1.2；含 #2、#14 兩個誤判） |
 
 ---
 

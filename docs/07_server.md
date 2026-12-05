@@ -111,39 +111,53 @@ void KSimLayer::Tick() {
 ```
 
 `KGSSimLayer::Tick()`（GameServer，`GameServer/GSSimLayer.cpp:1287-1381`）在其後**依序**追加。
-該區間內一共有 **16 個呼叫點**，分成三類：
+該區間內一共有 **16 個呼叫點**，分成兩類：
 
-| 類別 | 數量 | 說明 |
-|---|---|---|
-| `Xxx()->Tick()` 呼叫 | **14**（含第 1 項 `KSimLayer::Tick()` 本身） | 真正的子系統 tick |
-| 非 Tick 的**定時**動作 | **2** | XTRAP 重載（120 s）、異常原因回報（3,600 s） |
-| ⇒ 扣除第 1 項後的「追加」 | **15** | 13 個 Tick + 2 個定時 |
+| 類別 | 數量 |
+|---|---|
+| `Xxx()->Tick()` 呼叫 | **14**（含第 1 項 `KSimLayer::Tick()` 本身） |
+| 非 Tick 的**定時**動作 | **2**（XTRAP 重載 120 s、異常原因回報 3,600 s） |
 
-⚠️ 其中 **3 項在 TWHK 服務版根本不存在（巨集未定義）** ⇒ **實際生效 12 項**
-（11 個追加 Tick + 1 個定時回報）。必須逐項標明，否則重寫時會多做或少做：
+### 逐項實測（輪次 24，工具產生）
 
-| # | 呼叫 | 巨集條件 | TWHK 服務版 | 週期 |
-|---|---|---|---|---|
-| 1 | `KSimLayer::Tick()` | — | ✅ | 每 tick |
-| 2 | `SiKBillManager()->Tick()` | `SERV_GLOBAL_BILLING` | ✅（`ServerDefine.h:4613`） | 每 tick |
-| 3 | `SiKGASHBillingTCPManager()->Tick()` | + `SERV_COUNTRY_TW` | ✅（TW 專屬分支） | 每 tick |
-| 4 | XTRAP 地圖重載 | `SERV_USE_XTRAP` **且** `SERV_XTRAP_MAP_LOADING_AUTOMATION` | ❌ **只在 `ServerDefine_US.h:13/18`** | 120 秒 |
-| 5 | `SiKProxyManager()->Tick()` | — | ✅ | 每 tick |
-| 6 | `SiKReleaseTickManager()->Tick()` | `SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB` | ❌ **全 repo 未定義** | 每 tick |
-| 7 | `SiKGameEventManager()->Tick()` | — | ✅ | 每 tick |
-| 8 | `SiKAbuserLogManager()->Tick()` | — | ✅ | 每 tick |
-| 9 | `SiKStringFilterManager()->Tick()` | `SERV_STRING_FILTER_USING_DB` | ❌ **全 repo 未定義**（JP 檔內是註解） | 每 tick |
-| 10 | **`SiKPartyManager()->Tick()`** | **`#ifdef SERV_CHANNEL_PARTY` → `#else`** | ✅ **反向邏輯，見下** | 每 tick |
-| 11 | `SiKChannelManager()->Tick()` | — | ✅ | 每 tick |
-| 12 | 異常原因回報 `SendToDBAbnormalReason()` | `ABNORMAL_REASON` | ✅（`ServerDefine.h:51`） | 3,600 秒 |
-| 13 | `SiKHackingProtectionManager()->Tick()` | `SERV_HACKING_TOOL_LIST` | ✅（`:187`） | 每 tick |
-| 14 | `SiKMornitoringManager()->Tick_GSSimLayer()` | `SERV_MORNITORING` + 執行期旗標 `IsConnectionMornitoringEnable()` | ✅（`:530`） | 每 tick |
-| 15 | `SiKPacketMornitoring()->Tick()` | `SERV_SIMLAYER_TICK_PERFORMANCE_CHECK` | ✅（`:1565`） | 每 tick |
-| 16 | `SiKEventDelaySystemManager()->Tick()` | `SERV_OPEN_RANDOM_CUBE_DELAY_SYSTEM` | ✅（`:2106`） | 每 tick |
+工具：`python3 tools/audit_simlayer_ticks.py`（`--md` 直接輸出下表）
 
-（表列 1–16 是**原始碼中的出現順序**。#4/#6/#9 在 TWHK 不存在 ⇒
-生效的是 #2/#3/#5/#7/#8/#10/#11/#12/#13/#14/#15/#16，共 **12 項**
-＝ 11 個追加 Tick + #12 的 3,600 秒定時回報。）
+| # | 行 | 呼叫 | TWHK | 條件 | 週期 |
+|---|---|---|---|---|---|
+| 1 | 1292 | `SiKBillManager()->Tick()` | ✅ | `ifdef SERV_GLOBAL_BILLING` | 每 tick |
+| 2 | 1295 | `SiKGASHBillingTCPManager()->Tick()` | ❌ | `ifdef SERV_GLOBAL_BILLING & if defined(SERV_COUNTRY_TW)` | 每 tick |
+| 3 | 1297 | `SiKNaunBillingManager()->Tick()` | ❌ | `ifdef SERV_GLOBAL_BILLING & if defined(SERV_COUNTRY_IN)` | 每 tick |
+| 4 | 1306 | `（定時動作）` | ❌ | `ifdef SERV_USE_XTRAP & ifdef SERV_XTRAP_MAP_LOADING_AUTOMATION` | 120.0 秒 |
+| 5 | 1315 | `SiKProxyManager()->Tick()` | ✅ | `—` | 每 tick |
+| 6 | 1319 | `SiKReleaseTickManager()->Tick()` | ❌ | `ifdef SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB` | 每 tick |
+| 7 | 1324 | `SiKGameEventManager()->Tick()` | ✅ | `—` | 每 tick |
+| 8 | 1327 | `SiKAbuserLogManager()->Tick()` | ✅ | `—` | 每 tick |
+| 9 | 1330 | `SiKStringFilterManager()->Tick()` | ❌ | `ifdef SERV_STRING_FILTER_USING_DB` | 每 tick |
+| 10 | 1336 | `SiKPartyManager()->Tick()` | ❌ | `ifdef SERV_CHANNEL_PARTY` | 每 tick |
+| 11 | 1341 | `SiKChannelManager()->Tick()` | ✅ | `—` | 每 tick |
+| 12 | 1346 | `（定時動作）` | ✅ | `ifdef ABNORMAL_REASON` | 3600.0 秒 |
+| 13 | 1357 | `SiKHackingProtectionManager()->Tick()` | ✅ | `ifdef SERV_HACKING_TOOL_LIST` | 每 tick |
+| 14 | 1365 | `SiKMornitoringManager()->Tick_GSSimLayer()` | ❌ | `ifdef SERV_MORNITORING` | 每 tick |
+| 15 | 1372 | `SiKPacketMornitoring()->Tick()` | ✅ | `ifdef SERV_SIMLAYER_TICK_PERFORMANCE_CHECK` | 每 tick |
+| 16 | 1378 | `SiKEventDelaySystemManager()->Tick()` | ✅ | `ifdef SERV_OPEN_RANDOM_CUBE_DELAY_SYSTEM` | 每 tick |
+
+⇒ **16 個呼叫點中，TWHK 實際生效 9 項**（8 個 Tick + 1 個定時回報），
+**7 項不編譯**。
+
+⚠️ **本表是輪次 24 用工具重算的，修正了輪次 14 手工判讀的三個錯誤**：
+
+| # | 先前寫的 | 實測 | 原因 |
+|---|---|---|---|
+| 2 | `SiKGASHBillingTCPManager()->Tick()` ✅「TW 專屬分支」 | ❌ **不編譯** | `ServerDefine.h:4573` 的 `//#define SERV_COUNTRY_TW` 是**註解掉的**。TWHK 走的是 `SERV_COUNTRY_TWHK`，而這一段要求 `SERV_COUNTRY_TW` |
+| 14 | `SiKMornitoringManager()->Tick_GSSimLayer()` ✅（`:530`） | ❌ **不編譯** | `ServerDefine_Global.h:59` 有 `#undef SERV_MORNITORING`，註解寫「海外團隊不需強化監控 - 10月14日 patch 完成」。**`ServerDefine.h:530` 的 `#define` 被它取消了** |
+| 總計 | 「生效 12 項」 | **9 項** | 上述兩項 + 手工計數把 #2 算進「TW 專屬」 |
+
+⚠️ **這次修正是「方法」層面的**：輪次 14 是「讀程式碼 + 查巨集定義」，
+很容易漏掉 `ServerDefine_Global.h` 的 `#undef`（它與 `ServerDefine.h` 相距很遠、
+且是海外共通層）。輪次 24 改成**求值完整 profile 後逐項判定**，與輪次 18–20 同一套方法。
+
+⇒ **教訓：只要判「某巨集在 TWHK 開不開」，就必須把三個檔一起求值。**
+只看 `ServerDefine.h` 會得到「全部開啟」的錯誤結論 —— 因為它是最上游的預設值。
 
 ⚠️ **#10 是本檔案最容易寫錯的一行 —— 巨集是「反向」的**：
 
