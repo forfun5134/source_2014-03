@@ -1455,6 +1455,97 @@ SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
 | config 內 `AddPath` 216 條 client script ↔ 是否為常態 | ✅ 216/435 = 50% |
 | `Item.bas` 在 `vbaProject.bin` ↔ R47 的 `olevba` 結果 | ✅ 吻合（33 模組） |
 
+### 3.1s 輪次 53：`03` §1–§7 覆核 —— 3 項錯誤，其中 1 項是重大
+
+§8 之前做過，§1–§7 從未系統覆核。本輪全部核完。
+
+#### (a) ✅ 大量吻合（A 級）
+
+| 節 | 斷言 | 實測 |
+|---|---|---|
+| §1.2 | 槽位 3,386／真實 ID 3,383／client 21..1324／server 1325..3385 | `expand_eventid.py` 逐字重現 ✅ |
+| §1.2 | `ERM_JOIN_ROOM_REQ`=1,383、`DBE_GAME_SELECT_UNIT_REQ`=1,719 | ✅ |
+| §1.3 | 客戶端 6 個前綴（`EGS_`1278/`ECH_`20/`ELG_`2/`ETR_`2/`ENX_`1/`ESG_`1 = 1,304） | 全部逐項吻合 ✅ |
+| §1.3 | 伺服器 27 個前綴（`DBE_`744…`EVENT_`1 = 2,061） | **27 項全部吻合** ✅ |
+| §2.1 | `PC_MASK`0xFF／`SC_MASK`0x0F00／`ST_MASK`0xF000 | `KncSend.h:91,101,106` ✅ |
+| §2.3 | 7 個 `SC_*` 值（0x100…0x700） | `KncSend.h:94-100` ✅ |
+| §2.4 | `KncSend.cpp:37` 的 `CompareServerLevel` + `PC_SERVER` 分支 | 逐字吻合 ✅ |
+| §4.1 | `EGS_GOOD_JOB_1..5`=21–25、`CONNECT`=26/27、`GET_SERVER_SET_DATA`=52 | **全部逐值吻合** ✅ |
+| §4.2 | `ECH_*` 20 個 | ✅ |
+| §5.2 | 16 個 `NetError` 檔的條數 | `audit_net_errors.py` 0 項不符 ✅ |
+
+#### (b) 🚨🚨 重大錯誤：TWHK **不載入** §5.2 那張表的任何一個檔案
+
+§5.2 列了 16 個檔（都在 `KncWX2Server/Common/Neterror/`），並說 TWHK 是 1,406。
+**但 TWHK 走的是另一條分支**：
+
+```cpp
+// KncWX2Server/Common/NetError.h:15-41
+#ifdef SERV_SEPARATE_NET_ERROR
+  #if defined( SERV_COUNTRY_TWHK )
+    #include "NetError/NetError_def_TW.h"     // ← 這裡
+  …
+#else //SERV_SEPARATE_NET_ERROR
+  #include "NetError_def.h"                    // ← TWHK 實際走這裡
+#endif
+```
+
+**`SERV_SEPARATE_NET_ERROR` 只定義在 3 個檔**：
+`ServerDefine_BR.h:856`、`ServerDefine_CN.h:347`、`ServerDefine_EU.h:235`
+—— **TWHK 的定義處沒有它**。而 TWHK 是由
+`ServerDefine.h:4599-4602` 的 `SERV_COUNTRY_TW`/`SERV_COUNTRY_HK` 推導來的。
+
+| 檔案 | 條目 | 扣哨兵 | 大小 |
+|---|---|---|---|
+| **`Common/NetError_def.h`（TWHK 實際用）** | **1,367** | **1,366** | 287,913 B |
+| `Common/Neterror/NetError_def.h`（EU 用） | 1,407 | 1,406 | 213,654 B |
+
+⇒ **TWHK 的錯誤碼是 1,366 個，不是 1,406。差 40 個。**
+§5.2 那 16 個檔對 TWHK 而言**全部是死路徑**。
+
+🔑 **重寫必查**：`NetError` 條數取決於 `SERV_SEPARATE_NET_ERROR` × `SERV_COUNTRY_*` 的組合。
+**只數 `Neterror/` 目錄會得到錯的答案。** 兩個同名檔差 74 KB。
+
+#### (c) 🚨 §1.3 的 `EVENT_EVENTID_SENTINEL` 值寫錯（3383 → 3,385）
+
+`EventID_Server.h` **本身沒有任何 `#include`**，是**獨立的 enum 檔**，
+單獨展開時 SENTINEL 是第 2,061 條 ⇒ **區域值 2,060**。
+三個檔靠 `Event.h:14-24` 的接續賦值串起來：
+
+```cpp
+enum ENUM_CLIENT_EVENT_ID { E_CLIENT_EVENT_ID_BEGIN = E_SYSTEM_EVENT_ID_END, #include "EventID_Client.h" };
+enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #include "EventID_Server.h" };
+```
+
+⇒ 絕對值 = 1,325 + 2,060 = **3,385**。§1.3 的「3383」是沒加前置偏移。
+
+> ⚠️ **我自己也一度算出 2,060 並懷疑工具** —— 直到發現自己寫的展開器
+> 少了「client 段佔 1,325 個槽」這個偏移。
+> **這是同一輪裡我第 2 次懷疑工具、結果工具是對的。**
+
+#### (d) 🚨 §4.4/§4.5 用了錯的口徑（751→744、514→509）
+
+`tools/audit_event_scale.py` 印兩組數字，§4.4/§4.5 抓了「集合 1」：
+
+| 集合 | `DBE_` | `ERM_` | 說明 |
+|---|---|---|---|
+| 集合 1：`_ENUM` **相異名** | **751** | **514** | ⚠️ 含 `//` 註解行 + 巨集定義行 |
+| 權威：`expand_eventid.py` 展開 | **744** | **509** | ✅ 與 §1.3 一致 |
+
+工具**自己的輸出就寫了**「⚠️ 這不是『槽位數』！」。
+⇒ §4.4 與 §1.3 用不同口徑，**同卷自相矛盾**。已統一為 744／509。
+
+#### (e) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| 客戶端前綴 6 項總和 = 1,304 | ✅ |
+| 伺服器前綴 27 項總和 = 2,061 | ✅ |
+| `expand_eventid` 的 SENTINEL 3,385 ↔ 1,325+2,060 | ✅ |
+| `KncSend.cpp:37` 是 `KncSend()` 定義行 | ✅ |
+| `EGS_GOOD_JOB_1_REQ` 相對 0 + 21 = 21 ↔ 文件 21 | ✅ |
+| `NetError` 兩份檔的 1,367/1,407 | 用工具同一個 `parse()` 邏輯獨立重跑 ✅ |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1631,7 +1722,7 @@ SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 90 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 93 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1725,6 +1816,9 @@ SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
 | 88 | `00` §7 | 「`KAutoPath` 從客戶端的 `dat/Script`（**KOM 內**）載入」 | `KAutoPath.cpp` **無任何 KOM 解包**，只把磁碟目錄加入搜尋清單 | 讀 `KAutoPath.cpp:5-60` | 機制誤述 |
 | 89 | `05` §14.0(b)（輪次 49 我自己寫的） | 「70 個 Lua **失蹤**、重寫最大阻塞」 | 實際由 `SimLayer:AddPath("...\ClientScript")` 提供，**設計常態** | `config_gs_TW_SERVICE.lua:96-97` | **我自己的誤判，已推翻並改寫** |
 | 90 | `04` §2.1（輪次 52 我自己的誤判） | 曾用 `MASSFILE_HEADER`（`char[50]`）斷言「header 是 60 不是 72」 | 真 v0.3 在 `X2Patcher/kom.cpp:381` 用 `char magicword[52]`；`[50]` 那個是 **v0.1/0.2** | `kom.cpp:381,419-424` | 同名結構跨版本，**文件本來就對** |
+| 91 | `03` §5.2（整節） | TWHK 的 `NetError` 是 1,406 條（16 個 `Neterror/` 檔） | TWHK **不開** `SERV_SEPARATE_NET_ERROR` ⇒ 實際用 `Common/NetError_def.h`，**1,366** 條 | `NetError.h:15-41` + 3 個 `ServerDefine_*.h` | 16 個檔對 TWHK 全是死路徑，差 40 條 |
+| 92 | `03` §1.3 | `EVENT_EVENTID_SENTINEL` 值 **3383** | **3,385**（= 1,325 + 2,060；單檔展開只得區域值） | `Event.h:14-24` 接續賦值 | 漏加 client 段前置偏移 |
+| 93 | `03` §4.4/§4.5 | `DBE_` 751／`ERM_` 514 | **744／509**（751/514 是含 `//` 註解行的「集合 1」） | `audit_event_scale.py` 雙口徑 | 與 §1.3 自相矛盾 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 

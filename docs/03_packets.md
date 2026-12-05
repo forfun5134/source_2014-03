@@ -229,8 +229,38 @@ migration 對照表必須是 **3,383 筆的完整映射**，不能用「連續�
 + 1 EMAIL_+  1 DCHATLOG_ + 1 EVENT_  = 2,061 條目
 ```
 
-`2,061` 條目 **包含** `EVENT_EVENTID_SENTINEL`（值 3383），
+`2,061` 條目 **包含** `EVENT_EVENTID_SENTINEL`（值 **3,385**），
 扣掉後是 **2,060 個訊息**。✅ 與工具吻合。
+
+> 🚨 **輪次 53 更正：本句原本寫「值 3383」，是錯的。** 正確是 **3,385**。
+>
+> **為什麼會寫錯（值得記下來）**：`EventID_Server.h` 是一個**獨立的 enum 檔**，
+> 若把它單獨展開，`EVENT_EVENTID_SENTINEL` 是第 2,061 條 ⇒ **區域值 2,060**。
+> 加上前端 client 段（`EGS_CLIENT_EVENT_ID_END` = 1,324）才是全域值。
+>
+> 三個檔是**三個獨立 enum**，靠 `Event.h:14-24` 的「接續賦值」串起來：
+>
+> ```cpp
+> enum ENUM_SYSTEM_EVENT_ID {                       //  0 …  20
+> #   include "EventID_System.h"
+> };
+> enum ENUM_CLIENT_EVENT_ID {
+>     E_CLIENT_EVENT_ID_BEGIN = E_SYSTEM_EVENT_ID_END,   // ← 接續 System 的結尾
+> #   include "EventID_Client.h"                          // 21 … 1324
+> };
+> enum ENUM_SERVER_EVENT_ID {
+>     E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, // ← 接續 Client 的結尾
+> #   include "EventID_Server.h"                         // 1325 … 3385
+> };
+> ```
+>
+> ⇒ **算 server 段的絕對值時，必須加上 1,325 這個前置偏移。**
+> 我在輪次 53 實測時也**一度算出 2,060 並懷疑工具**，
+> 直到發現 `EventID_Server.h` **本身沒有任何 `#include`**
+> —— 「單檔展開」與「在 `Event.h` 內展開」是兩件事。
+>
+> 🔑 **新規則：`EventID_*.h` 的數值只能在 `Event.h` 的組合下解讀；
+> 單檔展開只給出具相對值，兩者相差 1,325。**
 
 > ⚠️ 這張表**有** `EVENT_` 這一列（`EVENT_EVENTID_SENTINEL`），
 > 只是原文寫在 `EMAIL_ / DCHATLOG_ / EVENT_` 的合併格裡，
@@ -894,7 +924,26 @@ DECL_DATA( KPVPUserSimpleInfo ) {
 | 1150–1250 | 副本、房間、PvP、戰場、廣場 |
 | 1250–1321 | 寵物、騎乘、結婚、排名、活動、平台整合 |
 
-### 4.4 DB 事件（`DBE_*`，751 個）
+### 4.4 DB 事件（`DBE_*`，**744 個**）
+
+> 🚨 **輪次 53 更正：本節原寫「751 個」，是錯的口徑。正確是 744。**
+>
+> `tools/audit_event_scale.py` 會印出兩個數字，很容易抓錯：
+>
+> | 集合 | `DBE_` | 說明 |
+> |---|---|---|
+> | **集合 1**：`_ENUM` **相異名**（`re.findall`） | **751** | ⚠️ 含 **`//` 註解掉的行**與**巨集定義行** ⇒ **不是槽位數** |
+> | **權威**：`expand_eventid.py` 的實際展開 | **744** | ✅ 生效條目 |
+>
+> 工具**自己的輸出**就寫了警告：
+>
+> ```
+> 【集合 1】_ENUM 相異名 ⚠️ 這不是「槽位數」！
+>     本集合用 re.findall 抓，會包含 (a) 被 // 註解掉的行 (b) 巨集定義行。
+> ```
+>
+> ⇒ 751 與 §1.3 的 744 差 7，就是「被註解掉但仍在檔案裡的 `DBE_` 名字」。
+> **本節應與 §1.3 用同一個口徑（744）。**
 
 依動作分類（`tools/audit_event_scale.py` 實測，輪次 26 全面更正）：
 
@@ -921,7 +970,12 @@ DECL_DATA( KPVPUserSimpleInfo ) {
 以 `DO_QUERY(L"exec dbo.XXX", ...)` 巨集執行，共 **1194 個不同的 stored procedure 名稱**被呼叫
 （`grep -rho "exec dbo\.[A-Za-z0-9_]*" KncWX2Server/` 去重）。
 
-### 4.5 房間事件（`ERM_*`，514 個）
+### 4.5 房間事件（`ERM_*`，**509 個**）
+
+> 🚨 **輪次 53 更正：本節原寫「514 個」，是同一類口徑錯誤。正確是 509。**
+> 514 是「集合 1（含註解行）」的數字，509 是 `expand_eventid.py` 的生效條目數。
+> 兩者差 **5** = 被 `//` 註解掉的 `ERM_` 名字。
+> 與 §1.3 的 509 對齊。
 
 `ERM_` = Event Room。這些是 CenterServer 房間 FSM 的輸入/輸出：
 
@@ -988,6 +1042,42 @@ namespace NetError {
 | `NetError_def_FR.h` | 0（僅字串） | `szErrorStrFR[]` |
 | `NetError_def_IT.h` | 0（僅字串） | `szErrorStrIT[]` |
 | `NetError_def_PL.h` | 0（僅字串） | `szErrorStrPL[]` |
+
+> 🚨🚨 **輪次 53 重大發現：TWHK 根本不載入上表的任何一份，它載入 `Common/NetError_def.h`（1,406 → 應為 1,367）。**
+>
+> 上表的 16 個檔案**全部在 `KncWX2Server/Common/Neterror/` 子目錄內**，
+> 而 `KncWX2Server/Common/NetError_def.h`（上層目錄）是**另一個不同的檔**：
+>
+> | 檔案 | 全部條目 | 扣哨兵 | 大小 |
+> |---|---|---|---|
+> | `Common/NetError_def.h` ← **TWHK 實際用這個** | **1,367** | **1,366** | 287,913 B |
+> | `Common/Neterror/NetError_def.h`（EU 用） | 1,407 | 1,406 | 213,654 B |
+>
+> **判定依據** —— `KncWX2Server/Common/NetError.h:15-41`：
+>
+> ```cpp
+> #ifdef SERV_SEPARATE_NET_ERROR
+>   #if defined( SERV_COUNTRY_TWHK )
+>     #include "NetError/NetError_def_TW.h"      // ← 只有開了這個旗標才走這
+>   #elif defined( SERV_COUNTRY_JP ) …
+> #else //SERV_SEPARATE_NET_ERROR
+>   #include "NetError_def.h"                     // ← TWHK 走這裡（上層目錄那份）
+> #endif
+> ```
+>
+> 而 **`SERV_SEPARATE_NET_ERROR` 只在 3 個檔案定義**：
+> `ServerDefine_BR.h:856`、`ServerDefine_CN.h:347`、`ServerDefine_EU.h:235`。
+> **`ServerDefine_TWHK` 相關的定義處完全沒有它。**
+>
+> ⇒ **TWHK 服務的 `NetError` 是 1,366 個錯誤碼，不是 1,406。**
+> 上表 16 個檔（含 `NetError_def_TW.h` 的 1,406）**全部是死路徑**。
+>
+> ⚠️ **這也解釋了為什麼有兩份檔**：`Neterror/`（小寫 r，子目錄）是
+> 「分國別」模式的檔案集，只給 EU/CN/BR 用；`Common/NetError_def.h` 是
+> 「單一檔案」模式的舊路徑。**兩者檔名相同、內容不同、大小差 74 KB。**
+>
+> 🔑 **重寫時的必查項**：`NetError` 的條數取決於 `SERV_SEPARATE_NET_ERROR` 與
+> `SERV_COUNTRY_*` 兩個旗標的組合。**只數 `Neterror/` 目錄會得到錯的答案。**
 
 **結論**：歐盟統合伺服器（`SERV_UNITED_SERVER_EU`）的模式是「**一份列舉 + 六份在地化字串表**」，
 `DE/EN/ES/FR/IT/PL` 六個檔案各提供 **1,406 條**字串，索引對齊 `NetError_def.h` 的列舉順序。
