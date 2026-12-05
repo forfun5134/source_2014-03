@@ -891,6 +891,9 @@ test('data042.kom header', async () => {
 | 分派函式 / 實作數 | **5 種**：`ProcessEvent`102、`ProcessNativeEvent`6、`ProcessRecvEvent`1、`ProcessEventExpand`1、`ProcessAdminEvent`1 | `07_server.md` §5A.3 |
 | 分派目標（去重前 / 後） | **2,831 / 2,495** 個相異 EventID | `07_server.md` §5A.3 |
 | `KGSUser` 的分派量 | **1,250**（佔全體 44%，用 `EVENT_HANDLER` 巨集，非 `CASE`） | `07_server.md` §5A.4 |
+| `KGSUser` TWHK 生效分派 | **1,084** 次出現（22 個子系統；含 `GSUserParty.h` 75 條不編譯） | `07_server.md` §5A.4.2 |
+| `KGSUser` 最大子系統 | `GSUserGameCommon.h` 151 / `GSUserRoomCommon.h` 101 / `GSUserAdminCheat.h` 79 | `07_server.md` §5A.4.2 |
+| TWHK 整檔可刪的子系統 | `GSUserGiant.h`（7 條全死於 `SERV_COUNTRY_CN`） | `07_server.md` §5A.4.2 |
 | 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
 | `_CASE` 型別改綁 | **405 / 422 = 96.0%** | `03_packets.md` §8.1.5 |
 | 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |

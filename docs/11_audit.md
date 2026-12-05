@@ -35,6 +35,7 @@
 | `tools/expand_performer_id.py` | `ePerformerID` 全部 84+1 個 `PI_*` 的實際值與 `SC_`/`PC_`/`ST_` 拆解 | `07` §5.3 |
 | `tools/audit_server_routing.py` | **4 種出口 × 5 種分派函式 × 5 種巨集語法 × include 展開**的完整路由表 | `07` §5A |
 | `tools/audit_server_routing.py --mentions` | 「無路徑訊息」在 EventID 之外是否還有殘留程式碼（**約 4.5 分鐘**） | `03` §8.1.6 |
+| `tools/audit_gsuser_subsystems.py` | `KGSUser` 的分派量按 22 個子系統拆分，並求值 TWHK 條件編譯 | `07` §5A.4.2 |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -47,6 +48,7 @@ python3 tools/audit_message_paths.py      # 約 17 秒
 python3 tools/expand_performer_id.py       # 約 15 秒
 python3 tools/audit_server_routing.py      # 約 13 秒
 python3 tools/audit_server_routing.py --mentions   # 約 4.5 分鐘（需先跑 audit_message_paths）
+python3 tools/audit_gsuser_subsystems.py          # 約 15 秒
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**

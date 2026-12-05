@@ -900,6 +900,68 @@ ImplPfID( KCnUser, PI_CN_USER );   →   const ePerformerID KCnUser::ms_ePfID( P
 ⇒ **方法論告誡**：只用「條件編譯佔比」估死碼會嚴重高估（55% vs 實際 6.2%）。
 必須先求值 `#ifdef` 鏈（§5.1.1 的判定方法）。
 
+#### 5A.4.2 重寫工單：`KGSUser` 按子系統拆分（輪次 18）
+
+「44% 在 `KGSUser`」對排工沒有用。按子系統拆開後才能分配人力。
+工具：`python3 tools/audit_gsuser_subsystems.py`
+
+| 子系統（`GameServer/GSUser*.h`） | 分派 | TWHK 生效 | 佔比 | 被哪個巨集關掉 |
+|---|---|---|---|---|
+| `GSUserGameCommon.h` | 212 | **151** | 13.9% | `SERV_UNIT_WAIT_DELETE` 等 |
+| `GSUserRoomCommon.h` | 104 | **101** | 9.3% | `SERV_DUNGEON_REQUIRED_ITEM_BUG` |
+| `GSUserAdminCheat.h` | 85 | **79** | 7.3% | `SERV_SKILL_PAGE_SYSTEM` |
+| `GSUserInventory.h` | 104 | **74** | 6.8% | `SERV_TIME_OPEN_RANDOM_ITEM_EVENT` |
+| `GSUserGuild.h` | 65 | **64** | 5.9% | `SERV_GUILD_CHANGE_NAME` |
+| `GSUserPvp.h` | 68 | **63** | 5.8% | `SERVER_PVP_BASE_DEFENCE_TEST` |
+| `GSUserRelationship.h` | 63 | **63** | 5.8% | — |
+| `GSUserNewParty.h` | 63 | **62** | 5.7% | `SERV_FIX_MANUAL_PARTY_DUNGEON_POPUP_BUG` |
+| `GSUserDungeon.h` | 59 | **56** | 5.2% | `SERV_STAGE_CLEAR_IN_SERVER` |
+| `GSUserCashShop.h` | 76 | **48** | 4.4% | `SERV_NEXON_AUTH_SOAP` |
+| `GSUserPersonalShop.h` | 45 | **44** | 4.1% | `SERV_TRADE_LOGIC_CHANGE_PERSONAL_SHOP` |
+| `GSUserMessenger.h` | 39 | **39** | 3.6% | — |
+| `GSUserSession.h` | 54 | **37** | 3.4% | `SERV_CHANNELING_SOAP` |
+| `GSUserSecurity.h` | 39 | **31** | 2.9% | `SERV_CLIENT_SCRIPT` |
+| `GSUserPet.h` | 32 | **30** | 2.8% | `SERV_EVENT_VC` |
+| `GSUserBattleField.h` | 34 | **30** | 2.8% | `SERV_BATTLE_FIELD_BOSS` |
+| `GSUserTrade.h` | 31 | **29** | 2.7% | `SERV_TRADE_LOGIC_CHANGE_TRADE` |
+| `GSUserMatch.h` | 27 | **27** | 2.5% | — |
+| `GSUserAutoParty.h` | 20 | **20** | 1.8% | — |
+| `GSUserLetter.h` | 22 | **19** | 1.8% | `SERV_TRADE_LOGIC_CHANGE_LETTER` |
+| `GSUserField.h` | 17 | **17** | 1.6% | — |
+| `GSUserGiant.h` | 7 | **0** | 0.0% | `SERV_COUNTRY_CN`（TWHK 不含） |
+| **合計** | **1,266** | **1,084** | 100% | |
+
+**⚠️ `GSUserParty.h` 的 75 條在 TWHK 不編譯**：它位在
+`#ifdef SERV_BATTLE_FIELD_SYSTEM` / `#else` 的 **`#else` 分支**，
+而該巨集在 `ServerDefine.h:2768` 是**開啟**的 ⇒ 走的是 `GSUserNewParty.h`。
+
+#### 數字對帳（三個數字都對，定義不同）
+
+```
+1,341 = 1,266（經 include 可見的子系統）+ 75（GSUserParty.h，不編譯）
+1,250 = 1,341 − 91（同一 EventID 在 ProcessEvent 與 ProcessEventExpand 各出現一次）
+1,084 = 1,266 中 TWHK 條件編譯成立的（出現次數）
+```
+
+⇒ 「`KGSUser` 有 1,250 個相異 EventID」與「TWHK 生效 1,084 條」**不衝突**，
+前者是去重後的 EventID 數，後者是出現次數。引用時必須連度量名一起寫。
+
+#### 重寫優先序（依 TWHK 生效量）
+
+| 優先 | 子系統 | 生效分派 | 理由 |
+|---|---|---|---|
+| P0 | `GSUserGameCommon` + `GSUserRoomCommon` | **252（23%）** | 兩者合計近四分之一，且是房間/副本的核心狀態機 |
+| P1 | `GSUserInventory` + `GSUserCashShop` + `GSUserPersonalShop` + `GSUserTrade` | **195（18%）** | 物品與交易，涉及金額，錯誤成本最高 |
+| P2 | `GSUserAdminCheat` + `GSUserSecurity` | **110（10%）** | 反外掛，可先留 pass-through 但必須保留審計 |
+| P3 | `GSUserPvp` + `GSUserNewParty` + `GSUserMatch` + `GSUserAutoParty` | **172（16%）** | PvP／組隊／配對，與 `GlobalServer` 強耦合 |
+| P4 | `GSUserDungeon` + `GSUserField` + `GSUserBattleField` | **103（10%）** | 副本與戰場 |
+| P5 | `GSUserGuild` + `GSUserRelationship` + `GSUserMessenger` + `GSUserLetter` | **185（17%）** | 社交，可獨立成服務 |
+| — | `GSUserSession` + `GSUserPet` + 其他 | **67（6%）** | |
+| ✗ | `GSUserGiant` | 0 | TWHK 不含，**整檔可刪** |
+
+⇒ **`GSUserGiant.h` 的 7 條在 TWHK 全死**，重寫時直接不移植。
+⇒ 這張表可以直接當成 7 個獨立 PR 的界線。
+
 ### 5A.5 ⚠️ 41 個類別「綁了 PI 但完全沒有分派」
 
 這些類別有 `ImplPfID`，但 `ProcessEvent` 內一個 `case` 都沒有。
