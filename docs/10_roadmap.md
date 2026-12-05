@@ -893,6 +893,9 @@ test('data042.kom header', async () => {
 | `KGSUser` 的分派量 | **1,250**（佔全體 44%，用 `EVENT_HANDLER` 巨集，非 `CASE`） | `07_server.md` §5A.4 |
 | `KGSUser` TWHK 生效分派 | **1,084** 次出現（22 個子系統；含 `GSUserParty.h` 75 條不編譯） | `07_server.md` §5A.4.2 |
 | `KGSUser` 最大子系統 | `GSUserGameCommon.h` 151 / `GSUserRoomCommon.h` 101 / `GSUserAdminCheat.h` 79 | `07_server.md` §5A.4.2 |
+| 執行期載入的 shader 檔 | `XRenderer.fx`（`KTDGXRenderer.cpp:1156`，從 `.kom` 載入；repo 內只有 14/19 個 technique 的除錯副本） | `09_webgpu_client.md` §3.1.2 |
+| 缺失的 5 個 technique | `ADD_CARTOON` / `ADD_CARTOON_BLACK_EDGE` / `ADD_CARTOON_COLOR_EDGE` / `CARTOON_FADE` / `CARTOON_FADE_NONTEX` | `09_webgpu_client.md` §3.1.2 |
+| render state 陣列 | `KTDGManager.cpp` **13** 個（生效 state 84 條）；全 repo **34** 個 | `09_webgpu_client.md` §3.1.3 |
 | TWHK 整檔可刪的子系統 | `GSUserGiant.h`（7 條全死於 `SERV_COUNTRY_CN`） | `07_server.md` §5A.4.2 |
 | 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
 | `_CASE` 型別改綁 | **405 / 422 = 96.0%** | `03_packets.md` §8.1.5 |

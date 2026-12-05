@@ -204,11 +204,22 @@ python3 tools/audit_gsuser_subsystems.py          # 約 15 秒
 
 | 斷言 | 值 | 等級 |
 |---|---|---|
-| `RT_END` = 19 | — | **A** |
+| `RT_END` = 19（`s_akTechniqueNames` 亦 19 筆，有 `BOOST_STATIC_ASSERT`） | — | **A** |
 | 倉庫 `.fx` 定義 14 techniques | — | **A** |
-| `KTDGManager` 13 presets | — | **B** |
+| 全 repo `.fx` 檔數 | **11**（其中只有 1 個參與執行期，且不在 repo 內） | **A** |
+| `KTDGManager` 的 render state 陣列數 | **13**（生效 state 84 條 / 註解 8 條） | **A ↑**（原標 B 級「13 presets」，數字對但語意錯） |
+| 全 repo 同類 `KState` 陣列總數 | **34** | **A** |
 | 隨機數表 32,000 `USHORT` | — | **A** |
-| **執行期實際載入 `XRenderer.fx`（非 repo 的 `XSkinRenderer.fx`）** | — | **B** |
+| **執行期實際載入 `XRenderer.fx`（非 repo 的 `XSkinRenderer.fx`）** | `KTDGXRenderer.cpp:1156` `LoadDataFile(L"XRenderer.fx")`；`XSkinRenderer.fx` 的載入行**被註解掉**（`:1168`/`:1181`） | **A ↑**（原標 B 級） |
+| C++ 要 19 個 technique、repo `.fx` 只有 14 個，缺的 5 個 | `ADD_CARTOON` / `ADD_CARTOON_BLACK_EDGE` / `ADD_CARTOON_COLOR_EDGE` / `CARTOON_FADE` / `CARTOON_FADE_NONTEX`（全是 blend state 相關） | **A**（`tools/audit_render_assertions.py`） |
+| `akStates[]` 的 alpha test 設定 | 只開 `ALPHATESTENABLE`，**`ALPHAREF` / `ALPHAFUNC` 被註解掉** ⇒ 走 D3D 預設值 | **A** |
+
+**輪次 19 修正的兩個 `09` 相關錯誤**：
+
+| # | 先前寫的 | 實測 | 影響 |
+|---|---|---|---|
+| 17 | 「`KTDGManager` **13 presets**」（`11` §3.6） | 是 **13 個 render state 陣列**，不是 13 個材質預設。且 `09` 卷從未這樣寫——這是**轉述時產生的失真** | **中：語意錯誤，會讓重寫者去找不存在的「材質預設表」** |
+| 18 | 求上述數量的正則 | `KState [a-zA-Z_]*\[\]` 只數到 **7**（`akRSICKTDXDeviceLayer0~5` 名稱結尾是數字）；正確為 `[A-Za-z_][A-Za-z0-9_]*` ⇒ **13**。同一個坑讓全 repo 少算成 **28**（正確 **34**） | **中：方法缺陷，會系統性少算名稱含數字的識別字** |
 
 ---
 
@@ -252,7 +263,7 @@ python3 tools/audit_gsuser_subsystems.py          # 約 15 秒
 | `07` §8.1 曾把跨行程呼叫寫成本機呼叫 | ✅ 已於輪次 14 修正 |
 | `07` §8.4 標題「三個 DSN」 | ✅ 已改為 519 個 |
 | `08` §0.1 曾寫 DB2 有 68 張表 | ✅ 已改為 71（合計 291） |
-| `09` 引用 `XSkinRenderer.fx` 的 technique 數 | ⚠️ **B 級**，執行期載入的是 `XRenderer.fx`，兩者可能不同 |
+| ~~`09` 引用 `XSkinRenderer.fx` 的 technique 數~~ | ✅ **輪次 19 已解決**：升為 A 級，證據見 §3.6 |
 | `05` 的 `SkillTable` 用「1,412 列」，未區分「1,410 有 ID + 2 表頭」 | ⚠️ 已在 `10` 速查表註明，`05` 正文可再細分 |
 
 ---

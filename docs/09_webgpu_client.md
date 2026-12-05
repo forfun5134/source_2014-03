@@ -208,6 +208,138 @@ interface PipelineKey {
 斷言 `GetTechniqueByName` 等價的查表在 19 個值上都回傳非 null。
 少一個就會在 `ASSERT( m_ahTechniques[i] != NULL )` 對應處整個渲染器載入失敗。
 
+#### 3.1.2 載入路徑與缺 5 個 technique 的後果（輪次 19 原始碼驗證）
+
+**A 級證據：執行期確實載入 `XRenderer.fx`**
+（`KTDXLIB/KTDGXRenderer.cpp:1156`）：
+
+```cpp
+Info = g_pKTDXApp->GetDeviceManager()->GetMassFileManager()->LoadDataFile( L"XRenderer.fx" );
+if( Info == NULL ) { ErrorLogMsg( KEM_ERROR49, "XRenderer.fx" ); return E_FAIL; }
+```
+
+同一個 `OnResetDevice()` 內，`XSkinRenderer.fx` 那行是**被註解掉的**（`:1168`、`:1181`）：
+
+```cpp
+//if(FAILED(hr = D3DXCreateEffectFromFileA( g_pKTDXApp->GetDevice(), "dat/System/FX/XSkinRenderer.fx",
+```
+
+⇒ `XSkinRenderer.fx` 只是除錯殘留，**不參與執行期**。這一點先前標為 B 級，現已可升為 **A 級**。
+
+**C++ 要求 19 個、repo 內 `.fx` 只有 14 個 —— 精確差異**：
+
+| C++ 要求但 `.fx` 沒有 | 影響 |
+|---|---|
+| `ADD_CARTOON` | 加法混合的卡通著色（發光/能量體） |
+| `ADD_CARTOON_BLACK_EDGE` | 加法 + 黑邊 |
+| `ADD_CARTOON_COLOR_EDGE` | 加法 + 彩邊 |
+| `CARTOON_FADE` | 淡出 |
+| `CARTOON_FADE_NONTEX` | 淡出、無貼圖 |
+
+反向不成立：`.fx` 有的 14 個**全部**都在 C++ 的名稱表內（`extra` 集合為空）。
+
+**序號驗證**：`s_akTechniqueNames[]` 的 19 筆順序與 §3.1.1 的表格**逐項一致**
+（0 `REAL_COLOR` … 18 `CARTOON_FADE_NONTEX`），且同一個函式內有
+`BOOST_STATIC_ASSERT( ARRAY_SIZE(s_akTechniqueNames) == RT_END )`
+⇒ 增刪任何一個 `RENDER_TYPE` 都會**編譯失敗**，不是靠人工同步。
+
+⇒ 這正好反向印證了 §3.1.1 的說法：「repo 內的 `.fx` 是部分副本」。
+**缺的 5 個全是「加法混合」與「淡出」這兩類** —— 都是 blend state 相關，
+所以最可能在某次 `.fx` 改版時被單獨掉隊。
+
+**失敗模式（必須照抄這個行為，不能「寬容處理」）**：
+
+```cpp
+// KTDGXRenderer.cpp:1195-1199
+for( int i = 0; i < RT_END; i++ ) {
+    m_ahTechniques[i] = m_pEffect->GetTechniqueByName( GetRenderTypeTechniqueName( RENDER_TYPE(i) ) );
+    ASSERT( m_ahTechniques[i] != NULL );     // ← 缺任何一個就這裡爆
+}
+```
+
+| 建置型態 | 行為 |
+|---|---|
+| `_IN_HOUSE_`（Debug，有 `pErr` 傾印） | `ASSERT` 觸發 ⇒ **渲染器初始化失敗**，並 `MessageBoxA` 印出 effect 編譯錯誤 |
+| Release | `ASSERT` 是空巨集 ⇒ 只把 handle 存成 `NULL`，**靜默**；之後 `SetTechnique(nullptr)` 失敗 |
+
+⇒ **WebGPU 重寫時不要在啟動期一次建滿 19 條管線然後靜默跳過缺的**。
+要建立「technique 清單 → 已編譯 WGSL 模組」的**顯式對帳表**，
+缺任何一條就在啟動期直接報錯，否則會重現 Release 的靜默失敗。
+
+**repo 內 `.fx` 的完整清單（避免再次誤引用）**：
+
+| 檔案 | technique 數 | 是否參與執行期 |
+|---|---|---|
+| `X2Viewer/dat/System/FX/XRenderer.fx` | **14** | ❌ 只是除錯副本（執行期從 `.kom` 載入） |
+| `X2Viewer/dat/System/FX/XSkinRenderer.fx` | 14 | ❌ 載入程式碼被註解掉 |
+| `X2Viewer/dat/System/FX/GCSkin.fx` | 2（`GC_SKIN_TECH`、`GC_OUTLINE_TECH`） | ❌ 屬 `KOGSkinMesh` 工具 |
+| `XFileCompare/Resource/System/FX/XRenderer.fx` | 12 | ❌ 比對工具用的舊版 |
+| `XFileCompare/Resource/System/FX/XSkinRenderer.fx` | 12 | ❌ 同上 |
+| `XFileCompare/Resource/System/FX/GCSkin.fx` | 2 | ❌ 同上 |
+
+⇒ 全 repo 共 **11 個 `.fx`**，其中與執行期相關的**只有 1 個，而且不在 repo 內**。
+`XFileCompare/` 的那兩份是 **12** 個 technique（比 `X2Viewer/` 少 2 個），
+可當作「改版歷史」的旁證，但**不能當規格**。
+
+#### 3.1.3 render state 的真實數量（訂正「13 presets」）
+
+`11_audit.md` 舊版寫「`KTDGManager` 13 presets」。**「13」是對的，但「presets」是錯的**——
+它們是 **13 個 render state 陣列**，不是 13 個材質預設。精確清單（`KTDXLIB/KTDGManager.cpp`）：
+
+| # | 行 | 陣列名 | 生效 state 數 | 註解掉的 |
+|---|---|---|---|---|
+| 1 | 5 | `akStates` | 12 | 2 |
+| 2 | 24 | `akRSICKTDXDeviceTexture` | 9 | 0 |
+| 3 | 44 | `akRSICKTDGSlashTrace` | 4 | 0 |
+| 4 | 57 | `akRSICKTDGTexturedSlashTrace` | 7 | 1 |
+| 5 | 87 | `akRSICKTDGLineMap` | 2 | 5 |
+| 6 | 107 | `akRSICKTDGPlanShadow` | 2 | 0 |
+| 7 | 114 | `akRSICKTDGUIDialog` | 4 | 0 |
+| 8 | 133 | `akRSICKTDXDeviceLayer0` | 7 | 0 |
+| 9 | 152 | `akRSICKTDXDeviceLayer1` | 7 | 0 |
+| 10 | 171 | `akRSICKTDXDeviceLayer2` | 8 | 0 |
+| 11 | 191 | `akRSICKTDXDeviceLayer3` | 8 | 0 |
+| 12 | 207 | `akRSICKTDXDeviceLayer4` | 7 | 0 |
+| 13 | 222 | `akRSICKTDXDeviceLayer5` | 7 | 0 |
+| | | **合計** | **84** | **8** |
+
+⚠️ 「生效 state 數」必須逐 `KRenderState(` / `KSamplerState(` **出現次數**算，
+不能數「行數」—— 有些一行寫兩條。先前用行數算會把 `akRSICKTDGLineMap` 算成 8，
+實際只有 2 條（另 5 條註解）。
+
+**全 repo**同類陣列共 **34 個**（`KTDGManager.cpp` 13、`KTDGParticleSystem.cpp` 4、
+字型 4、`X2Lib/` 8、`KTDXLIB/` 其他 5 個）。
+
+⚠️ **求這個數字時的正則陷阱**：用 `CKTDGStateManager::KState [a-zA-Z_]*\[\]` 只會數到 **7 個**，
+因為 `akRSICKTDXDeviceLayer0~5` 的**名稱結尾是數字**，`[a-zA-Z_]*` 匹配不到。
+正確寫法是 `[A-Za-z_][A-Za-z0-9_]*`。
+**這個坑同時影響兩個數字**：`KTDGManager.cpp` 由 7 → **13**、全 repo 由 28 → **34**。
+
+**最基本的 `akStates[]`（`KTDGManager.cpp:5-21`）實測 12 條生效、2 條註解**：
+
+```cpp
+static const CKTDGStateManager::KState akStates[] = {
+    KRenderState( D3DRS_LIGHTING,        FALSE ),
+    KRenderState( D3DRS_SPECULARENABLE,  FALSE ),
+    KRenderState( D3DRS_ALPHABLENDENABLE,FALSE ),
+    KRenderState( D3DRS_ALPHATESTENABLE, TRUE  ),
+    //KRenderState( D3DRS_ALPHAREF,      0x00000001 ),   ← 註解
+    //KRenderState( D3DRS_ALPHAFUNC,     D3DCMP_GREATER ), ← 註解
+    KRenderState( D3DRS_ZENABLE,         TRUE  ),
+    KRenderState( D3DRS_ZWRITEENABLE,    TRUE  ),
+    KRenderState( D3DRS_CULLMODE,        D3DCULL_CCW ),
+    KRenderState( D3DRS_SRCBLEND,        D3DBLEND_SRCALPHA ),
+    KRenderState( D3DRS_DESTBLEND,       D3DBLEND_INVSRCALPHA ),
+    KSamplerState( 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR ),
+    KSamplerState( 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR ),
+    KSamplerState( 0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR ),
+};
+```
+
+⚠️ **`ALPHAREF` / `ALPHAFUNC` 被註解掉**是重要事實：alpha test 只開 `ALPHATESTENABLE`，
+**參考值走預設**。WebGPU 沒有隱含的 alpha test，重寫時必須**明確指定 `alphaCompare` 的閾值**，
+否則透明貼圖（樹葉、頭髮）邊緣會與舊版不同。
+
 ### 3.2 頂點格式（對應 `VS_INPUT`）
 
 ```ts
