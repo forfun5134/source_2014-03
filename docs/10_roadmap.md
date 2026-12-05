@@ -825,7 +825,7 @@ test('data042.kom header', async () => {
 | `Item` 表列數 | **14,928**（`ItemTemplet.xlsm`；`xlsx` 13,930、`xls` 3,984 皆為舊版） | `05_gamedata.md` §10.2 |
 | `DropGroup` 筆數 | **27,704**（`DropTable3.xlsm`；`DropTable2.xls` 只有 5,306） | `05_gamedata.md` §10.2 |
 | `SkillTable` 列數 | 1,412（= **141 技能 × 10 級**，非 1,412 個技能） | `05_gamedata.md` §5.3.1 |
-| `SKILL_ID` 列舉 | **兩套**：NEW（生效，490 名，100 起）/ OLD（557 名，1 起）；309 名數值不同 | `06_gameplay_client.md` §3.8.1 |
+| `SKILL_ID` 列舉 | **兩套**：NEW（生效；客戶端 521 名／伺服器 576 名；100 起）/ OLD（客 356／服 417；1 起）；同平台值不同 204（客）／202（服） | `06_gameplay_client.md` §3.8.1 |
 | Excel 技能 ID 對 `SKILL_ID` | 對 **OLD 131/141**、對 **NEW 0/141** ⇒ Excel 用舊編號 | `05_gamedata.md` §5.3.2 |
 | 技能 Lua 動作表 | **1,964** 個唯一表名（8 角色前綴 + Raven 連段），全在 `.kom` 內 | `06_gameplay_client.md` §3.8.4 |
 | 技能 → Lua 表名命名規則符不符合 | 只 **125/336（37%）** ⇒ 必須用明確對照表 | `06_gameplay_client.md` §3.8.3 |

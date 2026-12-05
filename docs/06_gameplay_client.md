@@ -725,13 +725,57 @@ struct ParticleData {
 
 `X2Lib/X2SkillTree.h:81` 的 `enum SKILL_ID` 被 `#ifdef UPGRADE_SKILL_SYSTEM_2013` 切成兩份：
 
-| | 生效條件 | 名稱數 | ID 範圍 | 起始值 |
-|---|---|---|---|---|
-| **NEW** | `UPGRADE_SKILL_SYSTEM_2013` **已定義** | 490 | `-1` … `7,601` | `SI_P_COMMON_PHYSIC_ATTACK_BEGINNER = 100` |
-| **OLD** | 未定義 | 557 | `-1` … | `SI_P_COMMON_PHYSIC_ATTACK_BEGINNER = 1` |
+| | 生效條件 | 客戶端名稱數 | 伺服器名稱數 | ID 範圍 | 起始值 |
+|---|---|---|---|---|---|
+| **NEW** | `UPGRADE_SKILL_SYSTEM_2013` **已定義** | **521** | **576** | `-1` … `9,600` | `SI_P_COMMON_PHYSIC_ATTACK_BEGINNER = 100` |
+| **OLD** | 未定義 | **356** | **417** | `-1` … `9,600` | `SI_P_COMMON_PHYSIC_ATTACK_BEGINNER = 1` |
 
-兩份共有的名稱中，**309 個的數值不同**（整體位移 99）。
-只在新版出現 180 個、只在舊版出現 247 個。
+> ⚠️ **口徑更正（輪次 43，`gcc -E` 實測）**：本表舊值「490 / 557、值域 `-1`…`7,601`、
+> 309 名不同、只新 180 / 只舊 247」**全部作廢**。原因見下方「三個獨立陷阱」。
+
+**三個獨立陷阱（這是本節最容易算錯的地方）：**
+
+1. **`#else` 之後還有共用尾段。** `enum` 不在行 1,405 結束 ——
+   `#endif //UPGRADE_SKILL_SYSTEM_2013`（行 1,405）之後還有行 1,406–1,541
+   （엘리시스 / 애드 兩角色），**兩個分支共用**。舊的「490」是只數
+   `#ifdef` 主分支（行 85–676）的結果，漏掉這 86 個共用名。
+2. **旗標有兩份，且交集為零。** 客戶端旗標在 `KTDXLIB/Always.h`（`_ALWAYS_` 經
+   `KTDX.h:37` 硬連線）、伺服器旗標在 `KncWX2Server/Common/ServerDefine.h`。
+   `enum` 涉及的 22 個旗標中，**9 個只在 `Always.h`、13 個只在 `ServerDefine.h`，
+   交集 0 個**（伺服器用 `SERV_*` 前綴的平行版本）。把兩邊旗標一起開會得到
+   一個**兩邊都不是**的假 profile（576／474）。
+3. **伺服器根本不編譯 `X2SkillTree.h`。** 伺服器用
+   `KncWX2Server/Common/X2Data/XSLSkillTree.h`（`enum SKILL_ID` 在行 51，
+   切換旗標是 `SERV_UPGRADE_SKILL_SYSTEM_2013`，`ServerDefine.h:3693` 已定義）。
+   `X2SkillTree.h` 檔頭自己就寫「수정되면 xslskilltree.h에도 update」。
+
+**交叉驗證（兩份獨立檔案）**：`XSLSkillTree.h` 求值 **576 名** vs
+`X2SkillTree.h` 全旗標 **576 名** ⇒ 共有 **573**、值不同 **0**、各只有 3 個獨有名。
+⇒ **兩份列舉是同步的，576 可信。**
+
+**NEW vs OLD 的同平台差異**（同平台比較才有意義）：
+
+| 平台 | NEW | OLD | 共有 | 值不同 |
+|---|---|---|---|---|
+| 客戶端 | 521 | 356 | 238 | **204** |
+| 伺服器 | 576 | 417 | 291 | **202** |
+
+⇒ 舊文「309 名數值不同」在任何**真實編譯 profile** 都無法重現。
+實測 309 來自「把兩個分支的所有內層 `#ifdef` 全算進去」的假想口徑（574／557）——
+可複現但**不對應任何實際組態**，僅供追查舊數字來源用，不可當結論。
+
+**復現方式**（`gcc -E` 是唯一可靠裁決者，手寫 `#ifdef` 求值器會算錯）：
+
+```bash
+# 1. 抽出 enum（行 81 起到配對的 '};'），移除 #pragma
+# 2. 客戶端：只帶 Always.h 的 8 個旗標 + UPGRADE_SKILL_SYSTEM_2013
+gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
+  -DARA_CHARACTER_BASE -DELSWORD_SHEATH_KNIGHT -DEVE_ELECTRA \
+  -DGUILD_SKILL -DNEW_SKILL_2010_11 -DRAVEN_WEAPON_TAKER \
+  -DUPGRADE_SKILL_SYSTEM_2013 enum.c -o cl_new.i
+# 3. 伺服器：改帶 ServerDefine.h 的 13 個 SERV_* 旗標（再加 SERV_UPGRADE_SKILL_SYSTEM_2013）
+# 4. 求值：逐行配 'SI_名 = 值,' 或 'SI_名,'（後者 = 前值 +1）
+```
 
 **哪一份在編譯？⇒ NEW。**
 

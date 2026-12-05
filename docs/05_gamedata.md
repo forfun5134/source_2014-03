@@ -599,13 +599,54 @@ struct SkillTemplet {
 
 用 `ID_ENUM` 對 `X2Lib/X2SkillTree.h` 的 `SKILL_ID` 實測：
 
-| 對照 | 相符 |
-|---|---|
-| 對 **生效的 NEW 列舉**（`= 100` 起） | **0 / 141** |
-| 對 **未生效的 OLD 列舉**（`= 1` 起） | **131 / 141** |
+| 對照 | 相符（**比的是 ID 值**） | 名稱存在 |
+|---|---|---|
+| 對 **生效的 NEW 列舉**（`= 100` 起） | **0 / 141** | 75 / 141 |
+| 對 **未生效的 OLD 列舉**（`= 1` 起） | **131 / 141** | 131 / 141 |
+
+> 📐 **口徑（輪次 43 補）**：這張表比的是「Excel 的 `ID` 欄 == 列舉的值」，
+> **不是**「名稱是否存在於列舉」。
+>
+> * **ID 值相符 0/141**：`SkillTable.ID` 從 1 開始跳號，NEW 列舉從 100 起
+>   ⇒ 沒有任何一列的值對得上（這是文件原本想說的）。
+> * **名稱存在 75/141**：NEW 列舉裡**保留了 75 個舊技能名**（只是值被重新編號），
+>   例如 `SI_SA_ES_FATAL_FURY` 在 OLD 是 1、在 NEW 是 1000。
+>
+> ⇒ **兩種說法都對，但意思完全不同。** 重寫時：
+> * 要 join Excel 與程式碼，**必須用「名稱」對應再查 NEW 的值**（75 個可自動對）
+> * 剩下 **66 個名稱不在 NEW 列舉**，必須人工決定新編號。這 66 個再細分如下
+>   （輪次 43 實測）：
+
+| 子類 | 數量 | 說明 |
+|---|---|---|
+| 名稱在 **OLD 列舉、不在 NEW** | **56** | 舊技能被整批移除，例 `SI_P_AV_FIREBALL` 一類 |
+| 名稱 **OLD / NEW 皆無** | **10** | Excel 打錯字或前綴過時（見下表） |
+| 合計 | **66** | = 141 − 75 |
+
+> 這 10 個「皆無」全是**前綴／拼字不符**，Excel 的 `ID_ENUM` 才是錯的一方：
+
+| Excel `ID_ENUM` | Excel `ID` | NEW 列舉應為 |
+|---|---|---|
+| `SI_A_EAT_OBERON_GUARD` | 3204 | 無（`OBERON_GUARD` 系列已不存在） |
+| `SI_A_ESK_ARMOR_BRAKE` | 1203 | 無 |
+| `SI_A_ROT_WEAPON_BRAKE ` | 2703 | 無（且名稱帶尾端空格） |
+| `SI_SA_AHM_CHAIN_BURST` | 1506 | 無 |
+| `SI_SA_EAT_SPACE_WRENCH ` | 3013 | 無（且名稱帶尾端空格） |
+| `SI_SA_EMK_STORM_BLADE` | 1011 | `SI_SA_ERS_STORM_BLADE`（前綴 `EMK`→`ERS`） |
+| `SI_SA_EMK_WIND_BLADE` | 1009 | `SI_A_EMK_WIND_BLADE`（`SA`→`A`） |
+| `SI_SA_ESK_AIR_SLASH` | 1006 | `SI_A_ESK_AIR_SLASH`（`SA`→`A`） |
+| `SI_SA_ESK_WINDMILL` | 1012 | `SI_SA_ELK_WINDMILL`（`ESK`→`ELK`） |
+| `SI_SA_LSR_ WINDWARD` | 2013 | `SI_A_LSR_WINDWARD`（`_` 後多一個**中間**空格） |
+
+> ⇒ **注意 `SI_SA_LSR_ WINDWARD`**：空格在**中間**（`LSR_` 與 `WINDWARD` 之間），
+> 不是尾端。所以「3 個尾端空格」與此項無關，兩者要分開算。
+>
+> 驗證指令（`openpyxl` + 上述 `SKILL_ID` 兩分支求值）：
+> `ID 值與 OLD 相符 131/141`、`名稱在 OLD 列舉 131/141`、
+> `名稱在 NEW 列舉 75/141`。
 
 ⇒ **Excel 是用舊編號在填，程式碼跑的是新編號。**
-另有 **66 個技能名只存在於 OLD 列舉**、**3 個名稱帶尾端空格**。
+另有 **66 個技能名不在 NEW 列舉中**、**3 個名稱帶尾端空格**。
 完整分析與重寫對策見 **`06_gameplay_client.md` §3.8.2**。
 
 ⇒ **`05` 卷的立場**：`SkillTable` 的 `ID` 欄**不可信**，`ID_ENUM` 才是 join key，
