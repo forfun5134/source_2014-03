@@ -228,6 +228,22 @@ class KFSM { ... };
 | 25 | `XS_WEDDING_GAME` | `X2StateWeddingGame.cpp` |
 | 26 | `XS_END` | — |
 
+> ⚠️ **輪次 26 補註**：上表是 **TWHK 實際編譯的版本**。值 5 在原始碼中位於 `#ifdef` 二選一
+> （`X2Lib/X2Main.h:761-765`）：
+>
+> ```cpp
+> #ifdef ELSWORD_NEW_BEGINNING
+>             XS_BEGINNING,        // 值 5
+> #else
+>             XS_SERVER_SELECT,    // 值 5  ← 實際生效
+> #endif
+> ```
+>
+> `ELSWORD_NEW_BEGINNING` 的唯一定義點是 `KTDXLIB/InHouse3.h:486`，而且是**註解掉的**
+> （`//#define ELSWORD_NEW_BEGINNING`）⇒ 實際走 `XS_SERVER_SELECT`。
+> 但這代表「啟用該巨集後所有 5 以後的狀態值會全部位移」——重寫時若把狀態值寫死，
+> 必須知道這個位移來自哪個開關。
+
 輔助狀態（不在此列舉，但由 `X2StateMenu`、`X2StateOption`、`X2StateUnitSelect` 等實作）。
 
 狀態切換由 `CX2Main::ChangeState()` 完成，伴隨 `ReservedMessagePopUp`（跨狀態的彈窗訊息：
@@ -349,6 +365,23 @@ FieldManager:AddFieldInfo {
    本遊戲是「線性地圖」模型：X/Z 是沿線段的參數化位置，用 `floatToHalf()` 壓成 16 bit
    （`KTDXLIB/KTDXCommonFunc.h:641-727`），接收端以 `halfToFloat()` 還原
    （`X2GUUser.cpp:32469`、`:32473`；`_DecodeUserSyncPos`）。
+
+   ⚠️ **輪次 26 補上一個關鍵細節（漏掉它會得到完全不同的數值）**：
+   寫入 `m_usPosX` / `m_usPosZ` 的**不是絕對座標，而是「相對該線段起點」的偏移量**。
+   `X2GUUser.cpp:36664-36688` 的 `_EncodeUserSyncPos` 有兩條路徑：
+
+   ```cpp
+   if (線段查詢失敗) {
+       usPosX = floatToHalf( position.x );                        // 絕對座標
+   } else {
+       usPosX = floatToHalf( position.x - pLineData->startPos.x ); // 相對線段起點
+   }
+   ```
+
+   正常情況走**減法**那條。⇒ 重寫時若只寫 `floatToHalf(position.x)`，
+   數值會落在 half 的表示範圍外（大地圖絕對座標常 > 65504，直接溢位成 +Inf），
+   且與舊客戶端不同步。`m_ucLastTouchLineIndex` 就是「要用哪一條線段的起點」，
+   所以它與 PosX/PosZ **必須同進同出**，不可分開傳送或分開丟棄。
    **不要**把三者都當 f32 —— 封包會多 8 bytes/單位/次且與舊客戶端 wire format 不相容；
    **也不要**當成「整數定點」—— 它是**真正的半精度浮點**，尾數 10 bit，
    數值誤差半徑隨值域縮放（這是同步畫面抖動的來源之一）。

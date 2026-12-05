@@ -598,7 +598,9 @@ DECL_DATA( KPVPUserSimpleInfo ) {
 
 ## 4. 訊息分類目錄（依功能）
 
-以下為 3383 個訊息中「最常用於重寫」的分類骨架。完整清單以 `EventID_*.h` 為準。
+以下為 **3,448** 個 EventID 槽中「最常用於重寫」的分類骨架。完整清單以 `EventID_*.h` 為準。
+⚠️ 輪次 26 更正：原寫 3,383，實測為 3,448（`EventID_*.h` 六檔 `_ENUM(...)` 聯集；
+`tools/audit_event_scale.py`）。
 
 ### 4.1 連線與驗證（`EGS_*`，id 21–60）
 
@@ -634,40 +636,52 @@ DECL_DATA( KPVPUserSimpleInfo ) {
 | 1150–1250 | 副本、房間、PvP、戰場、廣場 |
 | 1250–1321 | 寵物、騎乘、結婚、排名、活動、平台整合 |
 
-### 4.4 DB 事件（`DBE_*`，744 個）
+### 4.4 DB 事件（`DBE_*`，751 個）
 
-依動作分類：
+依動作分類（`tools/audit_event_scale.py` 實測，輪次 26 全面更正）：
 
 | 前綴 | 數量 |
 |---|---|
-| `DBE_GET_*` | 67 |
-| `DBE_INSERT_*` | 36 |
-| `DBE_UPDATE_*` | 27 |
-| `DBE_UPDATE_*`（其他） | 27 |
+| `DBE_GET_*` | 91 |
+| `DBE_INSERT_*` | 43 |
+| `DBE_UPDATE_*` | 40 |
+| `DBE_CHECK_*` | 31 |
 | `DBE_ADMIN_*` | 27 |
+| `DBE_CHANGE_*` | 25 |
 | `DBE_ACCOUNT_*` | 23 |
-| `DBE_CHECK_*` | 21 |
-| `DBE_CHANGE_*` | 20 |
 | `DBE_DELETE_*` | 16 |
-| 其餘 | 其餘 |
+| **以上小計** | **296** |
+| 其餘 455 個（其餘前綴與無前綴） | 455 |
+| **合計** | **751** |
+
+⚠️ **輪次 26 更正**：原表寫「744 個」且各分項全數偏低
+（67/36/27/27/27/23/21/20/16 相加僅 264，與表頭 744 相差 480 —— 內部即已矛盾）。
+另外原表把 `DBE_UPDATE_*` 列了**兩次**（27 + 27），是分類表本身的錯誤。
+「744」的真身是 `EGS_` 在 `ClientPacket.h` 的 `DECL_PACKET` 相異數（見 `00` §8）。
 
 **重要觀察**：`DBE_*` 是**訊息層**的訊息，不是 SQL。實際 SQL 呼叫在 `KStoredProcedure`（`Common/ODBC/StoredProcedure.cpp`），
 以 `DO_QUERY(L"exec dbo.XXX", ...)` 巨集執行，共 **1194 個不同的 stored procedure 名稱**被呼叫
 （`grep -rho "exec dbo\.[A-Za-z0-9_]*" KncWX2Server/` 去重）。
 
-### 4.5 房間事件（`ERM_*`，509 個）
+### 4.5 房間事件（`ERM_*`，514 個）
 
 `ERM_` = Event Room。這些是 CenterServer 房間 FSM 的輸入/輸出：
 
 | 動作 | 數量 |
 |---|---|
-| `ERM_CHANGE_*` | 56 |
+| `ERM_CHANGE_*` | 62 |
 | `ERM_LEAVE_*` | 38 |
 | `ERM_DUNGEON_*` | 30 |
-| `ERM_UPDATE_*` | 27 |
+| `ERM_UPDATE_*` | 28 |
 | `ERM_JOIN_*` | 23 |
 | `ERM_CHECK_*` | 23 |
 | `ERM_OPEN_*` | 20 |
+| **以上小計** | **224** |
+| 其餘 290 個 | 290 |
+| **合計** | **514** |
+
+⚠️ 輪次 26 更正：`ERM_CHANGE_*` 56→62、`ERM_UPDATE_*` 27→28，
+表頭 509→514。原本分項相加僅 217，與表頭 509 相差 292。
 | `ERM_BATTLE_*` | 17 |
 | `ERM_END_GAME_*` | 含 6 個 |
 

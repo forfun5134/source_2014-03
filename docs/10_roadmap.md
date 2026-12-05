@@ -44,7 +44,7 @@ Phase 6  上線與維運（4 週）
 | # | 工作 | 產出 | 驗收 |
 |---|---|---|---|
 | 0.1 | 建 workspace | `package.json`、`tsconfig.json`、`biome` | `bun test` 綠燈 |
-| 0.2 | **凍結組態**：把所有 `#ifdef` 展開成 TWHK SERVICE 的具體值 | `config/frozen.json` | 與 `ServerDefine.h` 的 742 個 `SERV_*` 逐一對照 |
+| 0.2 | **凍結組態**：把所有 `#ifdef` 展開成 TWHK SERVICE 的具體值 | `config/frozen.json` | 與 `ServerDefine.h` 的 892 個 `SERV_*` 逐一對照（輪次 26 更正 742→892） |
 | 0.3 | KOM 讀取器 | `packages/assets/kom.ts` | 能列出 `data042.kom` 的 11 個成員並解壓 |
 | 0.4 | `.ess` 讀取器 | `packages/assets/ess.ts` | `X2Viewer/General.ess` 的 4,774 條、index 連續 |
 | 0.5 | KOM 索引工具 | `tools/kom-index.ts` | 產生 3 GB 全資產的查詢 JSON |
@@ -76,7 +76,7 @@ export const CONFIG = {
     SERV_NEW_DEFINITION_DUNGEON: true,
     UPGRADE_SKILL_SYSTEM_2013: true,
     ELSWORD_NEW_BEGINNING: false,   // InHouse3.h:486 已註解；SERVICE 組態不含 _IN_HOUSE_
-    // … 共 742 個
+    // … 共 892 個
   } as const,
 
   // 從 #define 抽出的數值
@@ -105,7 +105,7 @@ export const CONFIG = {
 
 ```bash
 $ bun run tools/verify-phase0.ts
-✓ config frozen (742 flags, 0 unknown)
+✓ config frozen (892 flags, 0 unknown)
 ✓ KOM reader: data042.kom → 11 members, all checksums OK
 ✓ ESS reader: 4774 entries, indices contiguous
 ✓ EventID: 3383 slots, matches C++ enum simulation
@@ -631,7 +631,7 @@ test('sim loop 1000 actors under 1ms', () => {
 | 7 | **WebGPU 瀏覽器覆蓋率** | 高 | 中 | 明確標示需求；不做 WebGL2 fallback |
 | 8 | **`.x` 格式變體** | 中 | 中 | 三種都實作 + 失敗時跳過 |
 | 9 | **PvP 的同步語意**（延遲補償） | 高 | 中 | 先做「延遲容忍」的簡化版 |
-| 10 | **742 個 `#ifdef` 的語意** | 高 | 高 | Phase 0 的「凍結組態」 |
+| 10 | **892 個 `#ifdef` 的語意** | 高 | 高 | Phase 0 的「凍結組態」 |
 | 11 | **道具 ID 引用不一致**（Lua vs Excel） | 中 | 中 | Phase 0 的交叉驗證 |
 | 12 | **時間預算失控** | 高 | 高 | 每 2 週檢查；砍低價值子系統 |
 
@@ -765,7 +765,7 @@ test('data042.kom header', async () => {
 | **用 three.js / babylon.js** | 卡通著色與黑邊需要客製管線，框架會礙事 |
 | **把 C++ 編成 WASM** | 依賴 DX9/Win32；成本 > 重寫 |
 | **在瀏覽器跑 Lua** | 資料已預轉；行為已翻譯 |
-| **保留 742 個 `#ifdef`** | 只保留 TWHK SERVICE 的展開結果 |
+| **保留 892 個 `#ifdef` 的語意** | 只保留 TWHK SERVICE 的展開結果 |
 | **一次實作所有 785 個封包** | 先做能玩的 100 個 |
 | **追求像素級 UI 一致** | 保持邏輯佈局即可 |
 | **先做 PvP** | 最難、最不影響「能玩」 |

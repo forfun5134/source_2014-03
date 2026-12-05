@@ -696,7 +696,7 @@ export const KItemInfo = struct('KItemInfo', {
 
 ### 13. 版本旗標的處理
 
-舊碼以 742 個 `SERV_*` 巨集切換欄位，造成**同一 EventID 有多種位元佈局**。
+舊碼以 **892 個 `SERV_*`** 巨集切換欄位（輪次 26 更正：原寫 742，見 `tools/audit_serv_flags.py`），造成**同一 EventID 有多種位元佈局**。
 新系統以「**協定版本（ProtoVersion）**」表示一組旗標快照：
 
 ```ts
@@ -894,7 +894,7 @@ Client                                    Server
 
 ## 附錄 A：TWHK 服務版關鍵旗標（節錄）
 
-完整清單可從 `KncWX2Server/Common/OnlyGlobal/ServerDefine/ServerDefine_TWHK.h` 與各 `Always_*.h` 抽取，共 742 個。
+完整清單可從 `KncWX2Server/Common/OnlyGlobal/ServerDefine/ServerDefine_TWHK.h` 與各 `Always_*.h` 抽取；**全量聯集為 892 個**（輪次 26 更正：原寫 742，無口徑支撐；TWHK 檔本身只覆寫 47 個相異 `SERV_*`）。
 
 以下為**影響 wire format** 的旗標（必須納入 `ProtoProfile`）：
 

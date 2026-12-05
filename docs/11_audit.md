@@ -188,6 +188,20 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | `GSSimLayer` 呼叫點／TWHK 生效 | **16 呼叫／9 生效** | **A ↑**（輪次 24，`tools/audit_simlayer_ticks.py`；原 B 級「15/12」已修正） |
 | 可執行檔 7 個 | — | **A** |
 
+### 3.3b 全域計數（`00`）
+
+| 斷言 | 值 | 等級 |
+|---|---|---|
+| `SERV_*` 巨集總數 | **892**（扣 `#undef` 後 836） | **A**（輪次 26，`tools/audit_serv_flags.py`；原 742 已推翻，無口徑支撐） |
+| EventID 槽（`_ENUM`） | **3,448** | **A**（輪次 26，`tools/audit_event_scale.py`；原 3,383） |
+| 　其中 `EGS_*` / `DBE_*` | **1,308** / **751** | **A**（同上；原 728 / 744） |
+| 封包實作（`DECL_PACKET`） | **2,109** | **A**（同上） |
+| 　其中 `EGS_*` / `DBE_*` | **928** / **499** | **A**（同上） |
+| `X2Lib` 檔案數 | **312 `.h` / 292 `.cpp`**，930,461 行 | **A**（輪次 26；原 305/288） |
+| `DataBase` 物件數 | Database1 216/395/21/5 + Database2 68/132/0/1 | **A**（輪次 26 補分庫口徑） |
+| 專案數 | 29 | **A**（`.sln` 的 `Project(` 行數） |
+| stored procedure 呼叫名稱 | 1,194 | **A** |
+
 ### 3.4 資產（`04`）
 
 | 斷言 | 值 | 等級 |
@@ -198,6 +212,9 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | KOM 版本判斷（v0.3） | — | **B** |
 | `data042.kom` 1,964 bytes / 11 成員 | — | **B**（單一取樣） |
 | `.ess` 條目數 4,774 / 30,585 | — | **C** |
+| repo 內 `.lua` 數 | **701**（排除 `luajitLib/`；含則 719） | **A**（輪次 25，`tools/audit_asset_counts.py`；原 308 已修正） |
+| `L"*.lua"` 寬字串去重數 | 913（僅 `.cpp`）/ 914（含 `.h`） | **A**（輪次 25，口徑須註明） |
+| `.lua` 互斥分割加總 | 465+137+40+35+24+18 = 719 | **A**（工具內 `assert` 強制成立） |
 | `STR_ID_*` 30,536 | — | **A ↑**（輪次 24 重跑；grep 得 30,549，差 13 是 `enum STR_ID_DEF1..13` 這 13 個型別名，非字串 ID） |
 
 ### 3.5 遊戲資料（`05` / `06`）
@@ -296,6 +313,15 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | `04` `.lua` 總數 308、`config` 90、其他 190 | ✅ **輪次 25 已修正為 701 / 137 / 195**，並以 `tools/audit_asset_counts.py` 建立互斥分割 |
 | `04` 18 處「實測」掛在不存在的 `data042.kom` 上 | ⚠️ **輪次 25 已標註為 B 級**（樣本不在本 repo，不可重現） |
 | `04` / `11` `KOM_FILE_COUNT` 引用 `X2Main.cpp:776` | ✅ **輪次 25 已修正為 `X2Lib/X2Main.cpp:783`** |
+| `00` `SERV_*` 巨集 742 個 | ✅ **輪次 26 已修正為 892**（`tools/audit_serv_flags.py`：本體 542 + 海外新增 350 + Always 3，扣 `#undef` 後 836）。**742 無任何統計口徑可得出** |
+| `00` 訊息規模 728 / 3,383 / 744 | ✅ **輪次 26 全面重寫**：EventID 槽 3,448（`EGS_` 1,308、`DBE_` 751）、封包實作 2,109（`EGS_` 928、`DBE_` 499）。原 744 是「`EGS_` 在 `ClientPacket.h` 的 `DECL_PACKET` 數」被**錯位**貼到 `DBE_` |
+| `03` §4.4 `DBE_*` 744 個、§4.5 `ERM_*` 509 個 | ✅ **輪次 26 修正為 751 / 514**，分項全部重測；原 §4.4 分項相加僅 264（與表頭 744 自相矛盾）且 `DBE_UPDATE_*` 重複列兩次 |
+| `00` 「六個語系覆蓋目錄」 | ✅ **輪次 26 修正為五個**（`CN/EU/JP/TW/US`） |
+| `00` `X2Lib` 305 `.h` / 288 `.cpp` | ✅ **輪次 26 修正為 312 / 292** |
+| `00` `DataBase/` 216 tables / 395 SP / 5 views | ⚠️ **輪次 26 補上分庫口徑**：該組數字正確但**只涵蓋 Database1**；Database2 另有 68 tables / 132 SP / 1 view ⇒ 合計 284 / 527 / 6 |
+| `00` `KNCSDK/Include` 約 7.3 萬行 | ✅ **輪次 26 修正為約 7.9 萬行**（實測 79,429） |
+| `01` §3 `X2_STATE` 狀態表 | ✅ **輪次 26 補註 `#ifdef` 分支**：值 5 是 `XS_SERVER_SELECT`／`XS_BEGINNING` 二選一，`ELSWORD_NEW_BEGINNING` 的唯一定義點被註解掉 ⇒ 實走 `XS_SERVER_SELECT`，但啟用後 5 以後全部位移 |
+| `01` §5.3 `PosX`/`PosZ` 為 binary16 | ✅ 說法正確（`KTDXCommonFunc.h:641-727`）；**輪次 26 補上漏掉的關鍵**：寫入的是「相對線段起點」的偏移，不是絕對座標，且必須與 `m_ucLastTouchLineIndex` 同進同出 |
 
 ---
 

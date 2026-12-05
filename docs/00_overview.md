@@ -24,15 +24,15 @@
 | 目錄 | 規模 | 角色 |
 |---|---|---|
 | `X2/` | 客戶端 exe 專案、`Media/`、資源 | 客戶端進入點、視窗、INI |
-| `X2Lib/` | 305 `.h` / 288 `.cpp`，約 **93 萬行** | 客戶端遊戲邏輯、UI、狀態機、封包、單位、AI |
+| `X2Lib/` | **312 `.h` / 292 `.cpp`**，約 **93 萬行**（實測 930,461 行） | 客戶端遊戲邏輯、UI、狀態機、封包、單位、AI。⚠️ 輪次 26 更正：原寫 305/288 |
 | `KTDXLIB/` | 約 **21 萬行** | DX9 引擎層：裝置、材質、字型、特效、GUI、UDP、KOM 管理器 |
 | `KncWX2Server/Common/` | 約 **47.5 萬行** | 伺服器共用層：Event/Serializer/NetLayer/SimLayer/FSM/Room/Enum/DB/X2Data |
 | `KncWX2Server/{GameServer,CenterServer,LoginServer,ChannelServer,GlobalServer}` | GameServer 約 **25 萬行** | 五支伺服器進程 |
 | `X2ServerProtocol/` | 5,502 行 | 較舊的 socket / event 層（第二代，已被 `Common/` 取代，僅作歷史參考） |
-| `KNCSDK/Include/` | 約 7.3 萬行 | 傳輸序列化、加密、Lua 5.0.2/5.1.4、cryptopp、luabind、Thread |
-| `DataBase/` | 216 tables / 395 stored procedures / 21 functions / 5 views | MS SQL Server 資料庫專案 |
+| `KNCSDK/Include/` | 約 **7.9 萬行**（實測 79,429） | 傳輸序列化、加密、Lua 5.0.2/5.1.4、cryptopp、luabind、Thread |
+| `DataBase/` | **Database1**：216 tables / 395 SP / 21 func / 5 views；**Database2**：68 tables / 132 SP / 0 func / 1 view ⇒ 合計 284 tables / **527 SP** / 21 func / **6 views** | MS SQL Server 資料庫專案（`DataBase/Database2/{Database1,Database2}/`，輪次 26 補上分庫口徑與合計） |
 | `ScriptData/` | 81 MB xls/mdb/accdb | 遊戲企劃資料表（Excel 為權威版） |
-| `KncWX2Server/ServerResource/` | 75 個 `.lua` + 六個語系覆蓋目錄 | 伺服器執行期 Lua 資料表 |
+| `KncWX2Server/ServerResource/` | 75 個 `.lua` + **五個**語系覆蓋目錄（`CN/EU/JP/TW/US`） | 伺服器執行期 Lua 資料表。⚠️ 輪次 26 更正：原寫「六個」，實測只有 5 個 |
 | `LuaCommon/`、`luaLib/`、`luajitLib/` | — | `KLuaManager`、`lua_tinker`、LuaJIT 2.0.2 |
 | `HShield/`、`XTRAP/`、`IGA/`、`Steamworks/`、`NexonModule/` | — | 反作弊 / 平台 SDK（重寫時全數移除或替換） |
 | 29 個專案 | `X2Project_2010.sln` | 見 §6 |
@@ -48,7 +48,11 @@
 - 伺服器設定檔版本字串：`V4.0313.3`（`config_gs.ini` 的 `Internal/OpenTest/Service Version`）。
 - 客戶端地區巨集：`CLIENT_COUNTRY_TWHK` → 補丁來源 `http://patch.elsword.com.tw/`，補丁清單 `PatchPath.dat`（`X2Lib/define.h`）。
 - 伺服器地區巨集：`SERV_COUNTRY_TWHK`，連帶選擇 `NetError/NetError_def_TW.h`、`OnlyGlobal/ServerDefine/ServerDefine_TWHK.h`。
-- 全部組態旗標共有 **742 個 `SERV_*`** 巨集散落在 `ServerDefine_*.h` 與各 `Always_*.h`；本規格採「**以 TWHK 服務版為基準**，
+- 全部組態旗標共有 **892 個 `SERV_*`** 巨集散落在 `ServerDefine_*.h` 與各 `Always_*.h`
+  （`tools/audit_serv_flags.py`：本體 `ServerDefine.h` 542 相異 + 海外新增 350 + `Always_*.h` 3 = 892 聯集；
+  其中 56 個在聯集內被 `#undef`，扣除後 836）。⚠️ **輪次 26 更正：原寫 742，差 150 個，
+  且沒有任何統計口徑能得出 742**——本體 542、聯集 892、扣 `#undef` 後 836、本體+Global 700，皆非 742。
+  本規格採「**以 TWHK 服務版為基準**，
   其他地區的 `_JP/_US/_CN/_EU/_TH/_ID/_BR/_PH/_IN` 差異視為資料與字串差異」。
 - 資料庫名稱：`Game01`、ODBC 以 `Network=DBMSSOCN` 直連 SQL Server（`game01_SOLES_INTERNAL.dsn`）。
 
@@ -134,7 +138,21 @@
 2. **封包外框**：TCP 上為 `USHORT totalLen`（**小端序**）＋ `KSecureBuffer` 記錄；記錄內含 `SPI(2 LE) + Seq(4 LE) + IV(8) +
 DES-CBC(payload+pad+padlen) + ICV(10 bytes, HMAC-MD5 截斷)`。
 3. **上限**：`MAX_PACKET_SIZE = 32768`；心跳 15 秒；zombie 判定 60 秒。
-4. **訊息規模**：`EGS_*` 728 個、`SC_*`／伺服器事件 `E_*` 合計 3383 個 EventID 槽；`DBE_*` 744 個。
+4. **訊息規模**（`tools/audit_event_scale.py`，輪次 26 全面更正）—— 必須區分**兩個不同的集合**，
+   原本的錯誤正是把兩者混為一談：
+
+   | 集合 | 計數 | 量測 |
+   |---|---|---|
+   | **EventID 槽**（`EventID_*.h` 的 `_ENUM(...)`，含無封包的系統事件） | **3,448** | 本體三檔 2,965 + Global 新增 483 |
+   | 其中 `EGS_*` | **1,308** | |
+   | 其中 `DBE_*` | **751** | |
+   | **封包實作**（`DECL_PACKET(...)`，有可序列化類別） | **2,109** | 全 repo 相異 |
+   | 其中 `EGS_*` | **928**（`ClientPacket.h` 內 **744**） | |
+   | 其中 `DBE_*` | **499** | |
+
+   ⚠️ **原值 728 / 3,383 / 744 全錯，且 744 是「錯位」**：744 實際是
+   `EGS_` 在 `ClientPacket.h` 的 `DECL_PACKET` 相異數，卻被寫成 `DBE_*` 的數量。
+   `DBE_*` 的 EventID 槽是 751、封包實作是 499，都不是 744。
 5. **訊息派送**：EventID 之 `u_short` 值域連續；同層級就地處理，往低層級入 `KActorManager` 佇列，往高層級交 `ProxyManager::SendPacket`。
 6. **KOM v0.3**：72 bytes 前綴（magic 52 bytes + `fileCount` + `compress` + `fileTime` + `adler32(XML)` + `headerSize`）＋ UTF-8 XML 索引；
    資料區塊偏移 = 先前所有 `CompressedSize` 之和；`Algorithm 0 = zlib`、`1 = LZMA`；`Checksum` 為 Adler-32。
