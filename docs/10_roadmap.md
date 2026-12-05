@@ -824,7 +824,9 @@ test('data042.kom header', async () => {
 | `DropTable.lua` 群組 | 頂層 **508 組 / 2,523 筆**；**TW 版只有 489 組 / 1,594 筆**（6 份國別版本） | `05_gamedata.md` §9.1 |
 | 掉落註冊的 Lua | **7 個**（`KDropTable::RegScriptName`）；`BattleFieldNpcDropTable`／`BattleFieldStaticDropTable` 兩行**被註解掉**，旗標開著也不載入 | `05_gamedata.md` §9.1 |
 | `Item` 表列數 | **14,928**（`ItemTemplet.xlsm`；`xlsx` 13,930、`xls` 3,984 皆為舊版） | `05_gamedata.md` §10.2 |
-| `DropGroup` 筆數 | **27,704**（`DropTable3.xlsm`；`DropTable2.xls` 只有 5,306） | `05_gamedata.md` §10.2 |
+| 🚨 **失蹤的資料 Lua** | 程式引用 **151** 個相異 `.lua`，`ServerResource` 六 region 聯集只有 **91** 個 ⇒ **70 個完全不存在**（含 `Item.lua`、`SetItem.lua`、`SkillData.lua`、`UnitTemplet.lua`）。母表在 `ScriptData/`，**匯出產物沒進版控** | `05_gamedata.md` §14.0(b) |
+| 缺檔的後果 | **不會中止啟動**：`OPEN_SCRIPT_FILE` 只印 log，`OnServerReadyComplete()` 只寄警告信 ⇒ **靜默產生空資料表** | `05_gamedata.md` §14.0(c) |
+| `DropGroup` **列數／相異組數** | **27,703 列 / 450 組**（`DropTable3.xlsm`；`DropTable2.xls` 5,305 資料列／**251 組**）。⚠️ 一組佔多列，**不可把列數當組數** | `05_gamedata.md` §10.2、§14.3 |
 | `SkillTable` 列數 | 1,412（= **141 技能 × 10 級**，非 1,412 個技能） | `05_gamedata.md` §5.3.1 |
 | `SKILL_ID` 列舉 | **兩套**：NEW（生效；客戶端 521 名／伺服器 576 名；100 起）/ OLD（客 356／服 417；1 起）；同平台值不同 204（客）／202（服） | `06_gameplay_client.md` §3.8.1 |
 | Excel 技能 ID 對 `SKILL_ID` | 對 **OLD 131/141**、對 **NEW 0/141** ⇒ Excel 用舊編號 | `05_gamedata.md` §5.3.2 |

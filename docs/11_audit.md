@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 48。
+> 最後更新：輪次 49。
 
 ---
 
@@ -1194,6 +1194,109 @@ return 0.f;                      // ★ 越界 ⇒ 傷害倍率 0
 | `utf-8` vs `cp949` 解碼 `config_gs.ini` | UTF-8 在 offset 117 失敗 ✅ 證明是 EUC-KR |
 | `GET_REPLACED_STRING` 用法 ↔ §8.4 格式字元表 | 互相印證 ✅ |
 
+### 3.1o `05` §14 的輪次 49 覆核 —— 「重寫建議」的前提有一半不成立
+
+§14 是全卷**唯一建議「照做」**的章節，但它的輸入假設錯了。
+最嚴重的一項：**repo 裡沒有 `Item.lua`。**
+
+#### (a) 🚨 70 個被程式引用的 Lua 檔在 repo 內完全不存在
+
+`CnSimLayer.cpp` 等處有 **151** 個相異 `RegScriptName("X.lua")` 字面值。
+逐一比對檔案系統：
+
+| 口徑 | 數字 | 指令 |
+|---|---|---|
+| 全 repo `.lua`（含 config / RobotPattern） | **719** | `find . -name '*.lua'` |
+| `ServerResource/` 六個 region 的**相異檔名**聯集 | **91** | `basename` 去重 |
+| `ServerResource/TW/`（TW 服務實際資料目錄） | **77** | `ls TW/*.lua` |
+| 程式**引用**的相異檔名 | **151** | regex |
+| **全 region 聯集後仍缺** | **70** | 集合差 |
+| **TW 目錄缺** | **75** | 集合差 |
+
+失蹤的核心檔包含 **`Item.lua`、`SetItem.lua`、`SkillData.lua`、`UnitTemplet.lua`、
+`NPCTemplet.lua`、`NPCStat.lua`、`ExpTable.lua`、`Enum.lua`、`DungeonEnum.lua`、
+`MapVillage.lua`**，以及全部 `Item_XX` / `ItemTrans_XX` / `StringFilter_XX` 多語系變體。
+
+**四重確認不是漏看**：
+
+| 檢驗 | 結果 |
+|---|---|
+| `find . -iname 'item.lua'`（不分大小寫、全 repo） | **0** |
+| `git log --all --diff-filter=D --name-only -- '*/Item.lua'` | **空**（從未刪除 ⇒ 從未提交） |
+| `.gitignore` 內容 | 只有 `/.svn`、`__pycache__/`、`*.pyc` ⇒ 非忽略 |
+| `ScriptData/ItemTemplet.xlsm` 是否在 | **在** ⇒ 母表進了版控，**產物沒進** |
+
+⇒ **`ServerResource/` 是一份「部分」的執行期快照。**
+`Item.lua` 是 `ItemTemplet.xlsm` 經 `Lua생성`/`Gen Script` 匯出的產物（§10.3），
+**產物沒進版控。**
+
+#### (b) 🚨 舊文「100 個 Lua 檔案」沒有任何口徑能得出
+
+77／91／151／719 —— **沒有一個是 100**。⇒ 憑空數字。
+
+#### (c) 🚨 缺檔**不會**讓伺服器啟動失敗（移植時最容易誤判）
+
+`SimLayer.h:22` `OPEN_SCRIPT_FILE` 巨集對 `OpenScriptFile()==false` 只做兩件事：
+`START_LOG(cerr, ...)` + `AddFailScriptFileName(...)`。**不 return、不中止。**
+
+`BaseServer.cpp:521-560` `OnServerReadyComplete()` 是 `m_vecFailScriptFileList`
+**唯一的消費端**，而且只是**把清單串成信寄出去**：
+
+```cpp
+if( m_bScriptParsingErrReport == false ) return;
+if( IsScriptParsingSuccess() == true )   return;
+kPacket.m_wstrDesc = L"... 스크립트 파싱이 실패하였습니다! ...";
+BOOST_TEST_FOREACH( ..., m_vecFailScriptFileList ) { kPacket.m_wstrDesc += ...; }
+QueueingEventToMailManager( EMAIL_SEND_EMAIL_NOT, kPacket );
+```
+
+⇒ **缺 70 個資料檔 = 寄一封警告信，伺服器照常啟動、玩家照常登入。**
+⚠️ 移植時若照原樣還原，會**靜默產生空資料表**。**建議改成 hard fail。**
+
+#### (d) 🚨「27,704 群組」也是錯的：那是**列數**，相異只有 **450** 組
+
+| 口徑 | 列數 | 相異 GroupID | 工具 |
+|---|---|---|---|
+| `DropTable3.xlsm` `DropGroup` | **27,703**（有值列） | **450** | `openpyxl` |
+| `DropTable2.xls` `DropGroup` | **5,305**（不含表頭） | **251** | `xlrd` |
+
+⇒ **一組佔多列**（每列一個 `ItemID`）。這與 R47「`SpecialAbility` 一 ID 90 列」
+**是同一類錯誤：把 Excel 列數當記錄數。**
+
+#### (e) 🚨 `DropTable*.xls*` 與 `DropTable.lua` **對不上**
+
+| 檢驗 | 結果 |
+|---|---|
+| Excel 450 組中出現在 TW Lua 的 | **194**（43%） |
+| TW Lua 489 組中 Excel 完全沒有的 | **295** |
+| Excel GroupID 範圍 | **1…30,066** |
+| TW Lua GroupID 範圍 | **1…503,020** |
+
+⇒ **`DropTable*.xls*` 不是 `DropTable.lua` 的母表**（至少不是同一版）。
+§10.3「匯出管線」章節**未揭露此缺口**：掉落表的 Excel↔Lua 之間
+**沒有可驗證的對應關係**。
+
+#### (f) 🚨 §14.3 的「5,306 群組」是舊版 Excel 列數
+
+本文 §10.2 自己已裁定權威版是 `DropTable3.xlsm`，§14.3 卻用 `DropTable2.xls` 的
+5,306 ⇒ **同卷內自相矛盾**。而執行期 `TW/DropTable.lua` 實測是 **489 組 / 1,594 筆**。
+
+#### (g) 🚨 §14.4 的 `lua vs excel consistency` 測試寫不出來
+
+`loadFromLua('Item.lua')` **必然失敗**（檔不存在）。而且
+`ItemTemplet.xlsm`（14,928×118）與 `.xls`（3,984×103）**自己就不一致**
+⇒ 這個測試的「預期值」沒有唯一答案。替代方案已寫入 §14.4。
+
+#### (h) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `AddToGroup` 計數 ↔ R46 的 TW 1,594/489 | **完全吻合** ✅（口徑可重現） |
+| Excel `nrows` 5,306 ↔ 文件 §10.1 | 吻合，但**語意是列數** ✅ |
+| `DropTable3` `max_row` 27,704 ↔ 非空 GroupID 27,703 | 差 1 = 表頭 ✅ 自洽 |
+| `m_vecFailScriptFileList` 全部出現處（4 處） | 只有 push/empty-check/迴圈 ⇒ 無 hard fail ✅ |
+| `OPEN_SCRIPT_FILE` 巨集內容 ↔ `BaseServer.cpp:521` 消費端 | 兩者互相印證「只警告」✅ |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1370,7 +1473,7 @@ return 0.f;                      // ★ 越界 ⇒ 傷害倍率 0
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 79 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 86 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1453,6 +1556,13 @@ return 0.f;                      // ★ 越界 ⇒ 傷害倍率 0
 | 77 | `05` §12.2 | 啟動流程 5 步 | **漏 `KSimLayer::Begin()`**（`BaseServer.cpp:393`） | 讀 `BaseServer.cpp:389-405` | 只移植 `Init()` 不會啟動模擬層 |
 | 78 | `05` §12.1 | 只提 `config_gs.ini` | 其餘 4 server 是 `config_cn/lg/ch/gb.ini`，版本欄位全是 **`가나다`** 佔位值 | `ls` + 逐檔讀 | 拿別人的 config 當版本來源會拿到垃圾 |
 | 79 | `05` §12 | `<REGION>` 暗示 3 個（含 HK） | 實為 **6 個**；**`HK` 不是目錄**，是 `TW/` 內的檔名後綴 | `find -type d -name HK` = 0 | 導航陷阱 |
+| 80 | `05` §14.1 | 「100 個 Lua 檔案全部保留」 | 77（TW）/91（聯集）/151（引用）/719（全 repo），**無一為 100** | `find` + `ls` + regex | 憑空數字 |
+| 81 | `05` §14.3 | 「掉落查詢（5,306 群組）」 | **5,306 是 `DropTable2.xls` 列數**；TW Lua 為 **489 組** | `xlrd` + `AddToGroup` 計數 | 同卷自相矛盾（§10.2 已裁定權威是 `DropTable3`） |
+| 82 | `05` §10.2 | 「`DropGroup` 27,704」（暗示組數） | **27,703 列／相異僅 450 組** | `openpyxl` `len(set(GroupID))` | 列數≠記錄數（同 R47 `SpecialAbility`） |
+| 83 | `05` §10.3 | 暗示 Excel 是 Lua 的母表 | Excel 450 組僅 **194** 組出現在 TW Lua；TW 有 **295** 組 Excel 沒有 | 集合比對 | 母表關係**未證實** |
+| 84 | `05` §14.1 | 「所有 ID 數值凍結」隱含可取 | **`Item.lua` 等 70 檔不存在**，道具 ID 只能從 Excel 反推 | 四重確認 | 重寫前提不成立 |
+| 85 | `05` §14.4 | CI 測試 `lua vs excel consistency` | `Item.lua` 不存在 ⇒ **測試必然失敗** | 檔案存在性 | 且兩份 Excel 自己就不一致 |
+| 86 | `05` §14（整節） | 未提「缺檔不影響啟動」 | `OPEN_SCRIPT_FILE` 只印 log + 寄警告信，**伺服器照常啟動** | `SimLayer.h:22` + `BaseServer.cpp:521-560` | 靜默空表是最難除錯的狀態 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 

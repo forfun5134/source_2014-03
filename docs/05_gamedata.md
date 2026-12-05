@@ -1477,7 +1477,7 @@ while ( 0.0f < fDropRateCopy ) {
 | `ArcadeResult.xls` | 2.4 MB | 10 | `ArcadeExpResult` / `ArcadeEDResult` / `ArcadeItemResult` **各 561×43**、`ArcadeItemGroup` 3,326×4、`아이템 리스트` 13,915×3 |
 | `AttribNpcTable.xls` | 1.2 MB | 10 | `AttribNpcTable` **35×37**、`NoDropNpc` 715×2、`NPCID` 1,378×2、`AttribDropGroup` 358×4、`AttribDropTable` 81×4、`참고` 458×2 |
 | `CashItemInfo.xls` | 0.2 MB | 3 | `상품정보` **17×37**、`CashItemResolveTable` 468×5 |
-| `DropTable2.xls` | 7.1 MB | 5 | `DropGroup` **5,306×5**、`DropTable` 959×80、`ItemDataSeet` 13,895×11、`StaticDropTable` 105×19 |
+| `DropTable2.xls` | 7.1 MB | 5 | `DropGroup` **5,306 列×5**（⚠️ 列數≠組數）、`DropTable` 959×80、`ItemDataSeet` 13,895×11、`StaticDropTable` 105×19 |
 | `ExpTable.xls` | 0.1 MB | 3 | `Sheet1` **81×3**（L1..L80） |
 | `ItemTemplet.xls` | 8.5 MB | 15 | `Item` **3,984×103**、`RandomItemGroup` 1,854×5、`ManufactureTable` 1,653×10、`SpecialAbility` 1,564×16、`SocketItem` 443×55、`Ver.` 57×11 |
 | `NPCStat.xls` | 2.9 MB | 6 | `NPCStat` **1,395×25**、`NPC Enum` 1,393×3、`NPC능력치 설정 공식 개편안` 1,421×38、`평균 스탯 시트` 84×17 |
@@ -1512,8 +1512,8 @@ while ( 0.0f < fDropRateCopy ) {
 | | `ItemTemplet.xls` | `Item` 3,984 / 103 欄 | 舊（少 15 欄） |
 | **任務** | `QuestTable2.xlsx` | `Quest` 694 / `SubQuest` 815 | ✅ **最新** |
 | | `QuestTable.xls` | `Quest` 546 / `SubQuest` 730 | 舊（少 148 列 / 85 列） |
-| **掉落** | `DropTable3.xlsm` | `DropGroup` 27,704 | ✅ **最新**（是 `DropTable2` 的 5.2 倍） |
-| | `DropTable2.xls` | `DropGroup` 5,306 | 舊 |
+| **掉落** | `DropTable3.xlsm` | `DropGroup` **27,703 列**（相異 **450** 組 ⚠️） | ✅ **最新**（列數是 `DropTable2` 的 5.2 倍） |
+| | `DropTable2.xls` | `DropGroup` **5,306 列**（相異組數未量） | 舊 |
 | **技能樹** | `NewSkillTreeTable.xlsm` | `SkillTable` 1,412 | 唯一有 SkillTable 的檔 |
 | **NPC 能力** | `NPCStat.xls` | `NPCStat` 1,395 | ✅（`NpcStat.mdb` 為舊） |
 
@@ -1671,7 +1671,7 @@ g_pItemManager:AddItemTemplet
 |---|---|---|---|
 | 道具 | `ItemTemplet.mdb` | `ItemTemplet.xls`（3,984 列） | **`ItemTemplet.xlsm`（14,928 列）** |
 | 任務 | `QuestTable.xls`（546） | | **`QuestTable2.xlsx`（694）** |
-| 掉落 | `DropTable2.xls`（5,306） | | **`DropTable3.xlsm`（27,704）** |
+| 掉落 | `DropTable2.xls`（5,306 列） | | **`DropTable3.xlsm`（27,703 列／450 組）** |
 
 ⇒ **「`.xlsx` 比 `.xlsm` 新」這個假設是錯的**（本卷先前的寫法）。
 實測 `ItemTemplet.xlsx` 只有 13,930 列，**比 `.xlsm` 少 998 列**。
@@ -2016,9 +2016,114 @@ C++ 中**沒有任何公式**產生這些值；它是企劃填的（或用 Excel
 
 ## 14. 資料層重寫建議
 
+> 🚨 **本節的前提有一半不成立。讀 §14 前必須先讀 §14.0。**
+>
+> §14 原本設想「把 repo 內的 Lua 全部轉成 JSON」。但實測發現
+> **70 個被程式引用的 Lua 檔在 repo 內完全不存在**（含 `Item.lua`、`SetItem.lua`、
+> `SkillData.lua`、`UnitTemplet.lua`）。⇒ **「轉檔」不是主要工作，
+> 「先想辦法取得缺的資料」才是。** 詳見 §14.0。
+
+### 14.0 🚨 前置：repo 內的 Lua 只是「執行期產物」，**不是完整資料集**
+
+#### (a) 三種口徑的檔案數，全部不同
+
+| 口徑 | 計數 | 度量方式 |
+|---|---|---|
+| repo 內**全部** `.lua`（含 config / RobotPattern） | **719** | `find . -name '*.lua'` |
+| `ServerResource/` 下**全部** region 的聯集（相異檔名） | **91** | `basename` 去重 |
+| `ServerResource/TW/`（**TW 服務真正的資料目錄**） | **77** | `ls TW/*.lua` |
+| 程式碼 `RegScriptName` **引用**的相異檔名 | **151** | regex 抓 `"X.lua"` |
+
+⇒ 舊文寫「**100 個 Lua 檔案全部保留**」，**不等於以上任何一個數字**
+（不是 77、不是 91、不是 151、也不是 719）。**這個 100 沒有可追溯的來源。**
+
+#### (b) 🚨 70 個被引用但**全 repo 都找不到**的檔案
+
+以 TW 服務為例，`CnSimLayer.cpp` 等處的 `RegScriptName("...")` 逐一比對
+`ServerResource/TW/` 後，**缺 75 個**；即使把 6 個 region 全部聯集起來
+**仍缺 70 個**：
+
+```
+AccountQuest.lua          AccountQuestDate.lua      AttribEnchantRequire.lua
+BattleFieldData.lua       BattleFieldNpcDropTable.lua
+BattleFieldStaticDropTable.lua                      BuffTemplet.lua
+CharacterStatTable.lua    CoboEventData.lua         CoolTimeGroupItem.lua
+DLG_Map_Enum.lua          DungeonData.lua           DungeonEnum.lua
+Enum.lua                  ExpTable.lua              FieldQuest.lua
+FieldSubQuest.lua         GuildData.lua             Item.lua
+ItemConvertTable.lua      ItemExchangeTable.lua     ItemTrans.lua
+ItemTrans_{DE,EN,ES,FR,IT,PL,TR}.lua
+Item_{DE,EN,ES,FR,IT,PL,TR}.lua
+ManufactureItem.lua       MapVillage.lua            NPCStat.lua
+NPCTemplet.lua            NewSkillTemplet.lua       NewSkillTempletVer2.lua
+OptionItemData.lua        PVPResultTable.lua        PackageItemData.lua
+PetTemplet.lua            PvpNpcData_TR.lua         RewardTable.lua
+RidingPetTemplet.lua      SetItem.lua               ShopItem.lua
+SkillData.lua             SocketGroupDataForCashAvatar.lua
+SpiritTable.lua           StringFilter.lua
+StringFilter_{DE,EN,ES,FR,IT,PL,TR}.lua
+SubTitleMission.lua       TitleMission.lua          TitleTable.lua
+TrainingCenterTemplet.lua  UnitTemplet.lua           WeddingItemData.lua
+WishListNoItem.lua        config_rb.lua
+```
+
+**四重確認這不是漏看**：
+
+1. `find . -iname 'item.lua'` → **0**（不分大小寫、全 repo）。
+2. `git log --all --diff-filter=D --name-only -- '*/Item.lua'` → **空**
+   ⇒ **不是「被刪掉」，是從來沒進過版本庫**。
+3. `.gitignore` 只有 `/.svn`、`__pycache__/`、`*.pyc` ⇒ **不是被忽略**。
+4. `ScriptData/*.xls*`（Excel 母表）**存在** ⇒ 資料的「來源」在 repo 內，
+   但「執行期產物」不在。
+
+⇒ **正確理解：`ServerResource/` 是一份「部分」的執行期快照。**
+`Item.lua` 這種檔案是 `ItemTemplet.xlsm` 經 **`Lua생성` / `Gen Script`** sheet
+匯出後的產物（§10.3），**產物沒進版控，母表進了**。
+
+#### (c) 🚨 缺檔不會讓伺服器啟動失敗（很容易誤判）
+
+`SimLayer.h:22` 的 `OPEN_SCRIPT_FILE` 巨集：
+
+```cpp
+#define OPEN_SCRIPT_FILE( classname ) \
+    { \
+        if( Si##classname()->OpenScriptFile( g_pLua ) == false ) \
+            START_LOG( cerr, L#classname L" 정보 로드 실패.!" );   // ★ 只印 log
+        else \
+            START_LOG( cout, L#classname L" 정보 로드 성공.!" ); \
+        if( Si##classname()->IsLuaPasingSuccess() == false ) \
+            KBaseServer::GetKObj()->AddFailScriptFileName( ... );  // ★ 只記清單
+    }
+```
+
+`BaseServer.cpp:521-560` 的 `OnServerReadyComplete()`：
+
+```cpp
+if( m_bScriptParsingErrReport == false ) return;   // 沒開就直接跳過
+if( IsScriptParsingSuccess() == true )   return;
+// …把 m_vecFailScriptFileList 串成信寄給 m_vecScriptParsingErrMailList
+QueueingEventToMailManager( EMAIL_SEND_EMAIL_NOT, kPacket );
+```
+
+⇒ **缺 70 個資料檔的結果是「寄一封警告信」，伺服器照常啟動、玩家照常登入。**
+`m_vecFailScriptFileList` **唯一的消費端**就是這封信
+（`grep -rn m_vecFailScriptFileList` 只有 `push_back`／`IsScriptParsingSuccess`／這個迴圈）。
+
+⚠️ **移植時若「照原樣」還原，遇到缺檔會靜默跑出空資料表**，
+而這正是最難除錯的狀態。**建議在重寫時把「缺檔」升級為 hard fail。**
+
+#### (d) 對「重寫」的實際衝擊
+
+| 原本設想（§14.1） | 現實 |
+|---|---|
+| 「100 個 Lua 全部保留，轉成 JSON」 | **只有 77 個（TW）可用**；**70 個要從 Excel 重新匯出或跟原廠要** |
+| 「所有 ID 數值凍結」 | **`Item.lua` 不在** ⇒ 3,984 筆道具 ID **無法從 repo 取得**，只能從 `ItemTemplet.xlsm` 反推 |
+| 「用 `Item.lua` vs Excel 對帳」（§14.4） | **`Item.lua` 不存在 ⇒ 這個 CI 測試寫不出來**（見 §14.4 註記） |
+
 ### 14.1 不變的部分
 
-1. **100 個 Lua 檔案全部保留**，作為輸入。用沙箱化 Lua VM 執行並轉成 JSON。
+1. **可用的 Lua 檔案全部保留**，作為輸入。用沙箱化 Lua VM 執行並轉成 JSON。
+   （⚠️ 數量見 §14.0：TW 只有 **77** 個，不是「100 個」。）
 2. **所有 ID 數值凍結**（道具 ID、技能 ID、地圖 ID、副本 ID）。
 3. **數值語意不變**（同樣的 `PowerRate` 乘法、同樣的五圍加法）。
 
@@ -2036,10 +2141,62 @@ C++ 中**沒有任何公式**產生這些值；它是企劃填的（或用 Excel
 
 | 項目 | 舊（C++/Lua） | 新（Bun/JSON） |
 |---|---|---|
-| 啟動載入 100 個 Lua | 數秒～數十秒 | < 500 ms（JSON.parse） |
-| 道具查詢（3,984 筆） | `std::map` O(log n) | `Map` O(1) 或陣列索引 O(1) |
-| 掉落查詢（5,306 群組） | `std::map` | 扁平 `Int32Array` + 二分搜尋 |
+| 啟動載入 **77** 個 Lua（TW） | 數秒～數十秒 | < 500 ms（JSON.parse） |
+| 道具查詢（**3,984** 筆，`ItemTemplet.xls` `Item` sheet） | `std::map` O(log n) | `Map` O(1) 或陣列索引 O(1) |
+| 掉落查詢（**489** 組 / **1,594** 筆，`TW/DropTable.lua`） | `std::map` | 扁平 `Int32Array` + 二分搜尋 |
 | 記憶體 | Lua VM + 字串複本 | 約 1/3（無 VM 開銷） |
+
+> 🚨 **三個數字已更正（輪次 49）**：
+>
+> | 舊值 | 實際 | 為什麼錯 |
+> |---|---|---|
+> | 「100 個 Lua」 | **77**（TW 目錄） | 沒有口徑能得出 100（見 §14.0(a)） |
+> | 「3,984 筆道具」 | **3,984** ✅ 正確 | 但這是 **Excel 的筆數**，不是執行期 `Item.lua` 的（該檔不存在） |
+> | 「**5,306** 群組」 | **489**（TW）／**508**（頂層） | **5,306 是 `DropTable2.xls` 的舊版列數**；本文 §10.2 自己已裁定權威版是 `DropTable3.xlsm`（**27,704**）⇒ §14.3 用了自相矛盾的舊值 |
+>
+> **實測（`xlrd` / `openpyxl`）**：`DropTable2.xls` `DropGroup` = **5,306 列**、
+> `DropTable3.xlsm` `DropGroup` = **27,704 列** —— 兩個 Excel 數字都對，
+> 但**都不是執行期 Lua 的群組數**。
+>
+> **執行期 Lua 實測**（`DropTable:AddToGroup(group, item, rate)` 計數）：
+>
+> | 檔案 | 行數 | 筆數 | 群組 |
+> |---|---|---|---|
+> | `ServerResource/DropTable.lua`（頂層） | 34,123 | 2,523 | **508** |
+> | `TW/` | 30,061 | **1,594** | **489** |
+> | `CN/` | 31,445 | 1,625 | 496 |
+> | `EU/` | 31,336 | 1,582 | 487 |
+> | `JP/` | 30,004 | 1,592 | 488 |
+> | `US/` | 31,377 | 1,623 | 495 |
+>
+ > 🚨 **再往下查一層，發現「27,704 群組」這個說法本身也是錯的（輪次 49 修正）**：
+>
+> `DropTable3.xlsm` 的 `DropGroup` sheet 是 **27,703 個有值的列**，
+> 但**相異 `GroupID` 只有 450 個**（範圍 1…30,066）。
+> ⇒ **一列不是一組**：同一組會佔多列（每列的 `ItemID` 不同），
+> 這與 R47 發現的「`SpecialAbility` 不是一 ID 一列」是**同一類錯誤**。
+>
+> | 口徑 | 數字 | 度量 |
+> |---|---|---|
+> | `DropTable3.xlsm` `DropGroup` **列數** | **27,703** | `openpyxl` 非空 `GroupID` |
+> | `DropTable3.xlsm` **相異 GroupID** | **450** | `len(set(GroupID))` |
+> | `DropTable2.xls` `DropGroup` **列數** | **5,306**（含表頭；`nrows`）→ 資料 **5,305** 列 | `xlrd` |
+> | `DropTable2.xls` **相異 GroupID** | **251** | `len(set(GroupID))` |
+> | `TW/DropTable.lua` **相異群組** | **489** | `AddToGroup` 第一參數去重 |
+> | `ServerResource/DropTable.lua`（頂層） | **508** | 同上 |
+>
+> ⇒ **「5,306 群組」跟「27,704 群組」兩個都是「列數被誤標成群組數」。**
+> §10.2 與 `10_roadmap.md:827` 的「27,704（筆數）」措辭也要一起改成**「列數；相異 450 組」**。
+>
+> ⚠️ **而且 Excel 與 Lua 的 GroupID 對不上**：
+>
+> * Excel 的 450 個 GroupID 中，只有 **194** 個出現在 TW 的 Lua（**43%**）。
+> * TW Lua 的 489 組中，有 **295 組在 Excel 裡完全沒有**。
+> * 兩邊的 ID 範圍也不同：Excel **1…30,066**、TW Lua **1…503,020**。
+>
+> ⇒ **`DropTable*.xls*` 不是 `DropTable.lua` 的母表**（至少不是同一版）。
+> 這是 §10.3「匯出管線」章節**未揭露的重大缺口**：
+> 掉落表的 Excel 與 Lua 之間**沒有可驗證的對應關係**。
 
 ### 14.4 資料驗證（CI）
 
@@ -2058,5 +2215,33 @@ test('lua vs excel consistency', () => {
   const lua = loadFromLua('Item.lua');
   const xls = loadFromExcel('ItemTemplet.xlsm', 'Item');
   expect(diff(lua, xls).length).toBe(0);   // 或記錄已知差異
+});
+```
+
+> 🚨 **上面第二個測試在本 repo 直接跑不起來**（輪次 49 實測）：
+>
+> * `loadFromLua('Item.lua')` 會失敗 —— **`Item.lua` 不存在**（§14.0(b) 四重確認）。
+> * 而且 `ItemTemplet.xlsm` 的 `Item` sheet 是 **14,928 列 × 118 欄**，
+>   而 `.xls` 版是 **3,984 × 103** —— **兩份母表自己就不一致**（§10.2）。
+>   ⇒ 這個測試的「預期值」取決於你選哪一份 Excel，**測試本身沒有唯一答案**。
+>
+> **可行的替代做法**：
+>
+> 1. **先確認資料來源**：以 `ItemTemplet.xlsm`（118 欄）為權威（§10.2 的判定）。
+> 2. **不要比對 Lua**（因為產物不在 repo），而是**直接從 Excel 生成 JSON**
+>    —— 也就是**跳過 §14.2 的「Lua → JSON」階段，改成「Excel → JSON」**。
+> 3. 若一定要驗匯出管線，唯一可行的檢查是**拿 Excel 的匯出巨集邏輯
+>    （`Item.bas`，§10.4 的 104 個欄位契約）在 CI 裡重跑一次**，
+>    再與「想像中的 Lua」比 —— 但這仍然是**重寫匯出器**，不是「驗證現有產物」。
+
+```ts
+// 修正版：以 Excel 為單一來源
+test('item table integrity (from Excel)', () => {
+  const items = loadFromExcel('ItemTemplet.xlsm', 'Item');   // 14,928 列
+  expect(new Set(items.map(i => i.ID)).size).toBe(items.length);
+  for (const it of items) {
+    expect(ITEM_TYPE).toHaveProperty(it.itemType);
+    if (it.setId) expect(SetItem).toHaveProperty(it.setId);
+  }
 });
 ```
