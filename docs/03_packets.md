@@ -391,11 +391,24 @@ DECL_DATA( KSkillData ) { short m_iSkillID; UCHAR m_cSkillLevel; };   // 3 bytes
 | `m_vecPassiveSkill` | `vector<KSkillData>` | 被動技能 |
 | `m_vecGuildPassiveSkill` | `vector<KSkillData>` | `GUILD_SKILL_TEST` |
 | `m_vecSkillNote` | `vector<int>` | `SERV_SKILL_NOTE`（開） |
-| `m_nActiveSkillPagesNumber` | unsigned char | `SERV_SKILL_PAGE_SYSTEM` |
+| `m_nActiveSkillPagesNumber` | unsigned char | `SERV_SKILL_PAGE_SYSTEM`（開） |
+| **`m_nTheNumberOfSkillPagesAvailable`** | **unsigned char** | **`SERV_SKILL_PAGE_SYSTEM`（開）← 輪次 37 補** |
 
-固定部分是 `4×3 + 4×3 = 24 bytes`，其餘為變長。
+固定部分是 `4×3 + 4×3 = 24 bytes + 2 bytes（兩個 `unsigned char`）`，其餘為變長。
+
+> 🔧 **輪次 37 覆核**：`tools/audit_struct_layout.py KUnitSkillData` 顯示
+> 原始碼在 TWHK 下有 **9 個成員**，上表原本只有 8 列、且漏的是
+> **`m_nTheNumberOfSkillPagesAvailable`**（緊接在 `m_nActiveSkillPagesNumber` 之後，
+> 兩者都在 `SERV_SKILL_PAGE_SYSTEM` 內、該巨集 TWHK 開啟）。
+> 少這 1 個 `unsigned char` ⇒ 後面的 `m_vecPassiveSkill` 起全部錯位。
+> 修正後 9/9 全列、順序與原始碼一致。
 
 ### 3.6 `KBuffFactor` / `KBuffInfo` / `KUnitBuffInfo`
+
+> 📌 **本節三張表已於輪次 37 用 `tools/audit_struct_layout.py` 逐欄位核對，
+> `KBuffFactor` 8/8、`KBuffInfo` 3/3、`KUnitBuffInfo` 2/2 全部吻合、順序一致。**
+> （工具在「同一節含多個 struct」時會把鄰居的表格一起吃進來，
+> 這時它報的 `doc=` 數字只作參考；本節的 8/3/2 是人工再核過的。）
 
 ```cpp
 DECL_DATA( KBuffBehaviorFactor )  { /* 見 X2BuffBehaviorTemplet */ };
@@ -487,6 +500,45 @@ DECL_DATA( KNpcUnitBuffInfo ) {
 | 48 | `m_trDelAbleDate` | `__int64` | 同上 |
 | 49 | `m_trRestoreAbleDate` | `__int64` | 同上 |
 
+#### 3.7.1 🔴 輪次 37：上表漏了 10 個在 TWHK **全部開啟**的欄位
+
+`tools/audit_struct_layout.py KUnitInfo` 逐欄位比對後發現，
+`KUnitInfo` 在 TWHK profile 下**實際有 57 個成員**，上表只列了 47 個。
+漏掉的 10 個，它們的 `#ifdef` **在 TWHK 全部是開啟的**（逐一驗證）：
+
+| 遺漏欄位 | 型別 | guard 巨集 | TWHK |
+|---|---|---|---|
+| `m_trWarpVipEndData` | `__int64` | `SERV_ADD_WARP_BUTTON` | ✅ 開 |
+| `m_iEventQuestClearCount` | `int` | `SERV_GROW_UP_SOCKET` | ✅ 開 |
+| `m_iExchangeCount` | `int` | `SERV_GROW_UP_SOCKET` | ✅ 開 |
+| `m_iAccumulationSpirit` | `int` | `SERV_ACCUMULATION_SPIRIT_SYSTEM` | ✅ 開 |
+| `m_ucOldYearMissionRewardedLevel` | `u_char` | `SERV_NEW_YEAR_EVENT_2014` | ✅ 開 |
+| `m_iNewYearMissionStepID` | `int` | `SERV_NEW_YEAR_EVENT_2014` | ✅ 開 |
+| `m_ucCheckPowerCount` | `unsigned char` | `SERV_EVENT_CHECK_POWER` | ✅ 開 |
+| `m_iCheckPowerTime` | `__int64` | `SERV_EVENT_CHECK_POWER` | ✅ 開 |
+| `m_bCheckPowerShowPopUp` | `bool` | `SERV_EVENT_CHECK_POWER` | ✅ 開 |
+| `m_ucCheckPowerScore` | `unsigned char` | `SERV_EVENT_CHECK_POWER` | ✅ 開 |
+
+⚠️ **為什麼這比「少列一行」嚴重**：`KUnitInfo` 是**按欄位順序序列化**的
+（`SERIALIZE_DEFINE_PUT` → `PutInto` / `GetFrom`）。少 10 個欄位 =
+重寫出來的解碼器會在 `m_trRestoreAbleDate` 之後就停止，
+**整包的尾端全部錯位**，而且因為最後幾個欄位多半是可選資料，**不會當場崩**，
+只會出現「數值莫名其妙」的症狀。
+
+**驗證方式**：`python3 tools/audit_struct_layout.py KUnitInfo`
+（工具會把兩邊的欄位集合、**順序**、型別三方都比對；
+本次結果：**47 個共同欄位的順序完全一致、型別標示一致**
+⇒ 上表本身沒排錯，只是**不完整**。
+工具另外報「文件有、原始碼沒有」7 個（`m_nMapID`、`m_ucLastTouchLineIndex`、
+`m_usLastPosValue`、`m_wstrLastDate`、`m_bDeleted`、`m_trDelAbleDate`、
+`m_trRestoreAbleDate`）—— 這 7 個是**上表刻意並列的 `#else` 分支**，
+在 TWHK 確實不存在，**不是錯誤**。這正是工具說明裡寫的「判讀邊界 1」。）
+
+**另一個口徑提醒**：上表第 31 列與 31' 是 `#ifdef` 二選一
+（`SERV_BATTLE_FIELD_SYSTEM` 開 ⇒ `m_kLastPos`；關 ⇒ 3 個純量）。
+TWHK 是**開啟**，所以 `m_nMapID` / `m_ucLastTouchLineIndex` / `m_usLastPosValue`
+這三個在 TWHK **不存在**。同理第 46–49 列（`SERV_UNIT_WAIT_DELETE`）也是二選一。
+
 **這是「使用者登入時最重的一包」**。實測 DB 的 `KStoredProcedure::GetUnitInfo()` 直接以
 `exec dbo.P_GUnit_Userinfo_GET_20131212` 一次讀完，欄位順序與上表前段一一對應。
 
@@ -546,16 +598,57 @@ DECL_DATA( KTCClearInfo ) {
 
 ### 3.11 `KServerInfo` / `KChannelInfo` / `KServerSetData`
 
+> 🔴 **輪次 37 重大勘誤：`SERV_PRIVATE_IP_SERVER_NETWORKING` 在 TWHK 是「關」的。**
+>
+> 本文原本在這一行寫「（開）」。實際情況是：
+>
+> * `ServerDefine.h:2504` —— `#define SERV_PRIVATE_IP_SERVER_NETWORKING`
+> * `ServerDefine.h:4592` —— `#undef SERV_PRIVATE_IP_SERVER_NETWORKING`  ← **在後面又關掉**
+> * `ServerDefine_TWHK.h` —— **完全沒提這個巨集**（既不 define 也不 undef）
+>
+> ⇒ 最終狀態是 **關閉**。所以 `KServerInfo` 在 TWHK 用的是
+> **單一 `m_wstrIP`**，而不是 `m_wstrPublicIP` + `m_wstrPrivateIP`。
+>
+> **這不是孤例**：`ServerDefine.h` 裡「前面 `#define`、後面 `#undef`」的巨集共
+> **38 個**（`tools/audit_struct_layout.py --traps` 可重現）。
+>
+> | | |
+> |---|---|
+> | 曾被 `#define` 過的巨集 | **778** |
+> | TWHK 最終仍生效 | **737** |
+> | **先 define 後 undef（陷阱）** | **38** |
+>
+> 也就是說，光看「`ServerDefine.h` 裡有沒有 `#define 某巨集`」會錯 **38 次**。
+> 必須把整個 include 鏈讀完、算出最終狀態。我把 38 個全部列出來供查核：
+>
+> `SERV_BILLING_SCRIPT_MANAGER`、`SERV_BILLING_TCP_PACKET_MAX_OVER_USER_CHECK`、
+> `SERV_BUBBLE_FIGHTER_TOGETHER_EVENT`、`SERV_BUY_CASH_ITEM_LOG`、`SERV_CASH_ITEM_LIST_ADD`、
+> `SERV_CHAR_CONNECT_LOG`、`SERV_CHAR_CREATE_DEL_STAT`、`SERV_CHECK_DROP_CCU`、
+> `SERV_CHECK_X2_EXE_MODULE`、`SERV_CRITERION_DATE_EVENT`、`SERV_DLL_LIST_CHECK_BEFOR_LOADING`、
+> `SERV_DUNGEON_STAGE_LOG`、`SERV_DUNGEON_TEMP_LOG_DB`、`SERV_GAIA_QUEST_ITEM_DROP_EVENT`、
+> `SERV_HACKING_DLL_CHECK`、`SERV_LOCAL_RANKING_SYSTEM`、`SERV_MONITORING_LETTER_AND_TRADE_SMS`、
+> `SERV_MORNITORING`、`SERV_NEXON_AUTH_SERVER_DISCONNECT_SMS`、`SERV_NEXON_AUTH_SOAP`、
+> `SERV_NEXON_PEACE_OF_MIND_LOGIN`、`SERV_NEXON_SESSION_PROTOCOL`、`SERV_PCBANG_INCORRECT_BILLING`、
+> `SERV_PRIVATE_IP_SERVER_NETWORKING`、`SERV_REFORM_SKILL_NOTE`、`SERV_ROOM_TICK_DUMP`、
+> `SERV_RUNTIME_SCRIPT_FOR_SMS`、`SERV_SELECTIVE_SHUTDOWN_SYSTEM`、
+> `SERV_SERIAL_NUMBER_AVAILABILITY_CHECK`、`SERV_SERIAL_NUMBER_AVAILABILITY_CHECK_IN_GAMESERVER`、
+> `SERV_SERIAL_NUMBER_MORNITORING`、`SERV_SESSION_SYSTEM_ERROR`、`SERV_SHUTDOWN_SYSTEM`、
+> `SERV_SHUTDOWN_SYSTEM_AUTO_CHECK`、`SERV_SMS_TEST`、`SERV_SMS_TOTAL_MANAGER`、
+> `SERV_TIME_DROP_MONSTER_EVENT`、`SERV_TIME_OPEN_RANDOM_ITEM_EVENT`
+>
+> 好消息：把這 38 個拿去掃全 12 卷文件，**只有上面這一處**被誤標成「開」。
+> 其餘 37 個文件從未聲稱它們是開的（大多根本沒提）。
+
 ```cpp
 DECL_DATA( KServerInfo ) {
     int        m_iUID;
     std::wstring m_wstrName;
     int        m_iServerGroupID;
     int        m_iServerClass;
-    // SERV_PRIVATE_IP_SERVER_NETWORKING（開）：
-    std::wstring m_wstrPublicIP;
-    std::wstring m_wstrPrivateIP;
-    // 否則：std::wstring m_wstrIP;
+    // 以下是 #ifdef SERV_PRIVATE_IP_SERVER_NETWORKING 的二選一
+    //   （TH/US 等國別走上面那條 → 兩個欄位）
+    // TWHK 走這條 ↓
+    std::wstring m_wstrIP;
     u_short    m_usMasterPort;
     u_short    m_usNCUDPPort;
     int        m_nMaxUser;

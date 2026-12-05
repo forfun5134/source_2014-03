@@ -56,6 +56,7 @@
 | `tools/audit_dup_decl.py` | 同檔重複 `DECL_PACKET`/`DECL_DATA`，兩種口徑（排除／含 `/* */`）+ guard 互斥性 + **TWHK 真衝突判定** | `03` §8.1.8（輪次 36 新增） |
 | `tools/audit_packet_shadow.py` | **跨檔遮蔽／互補宣告**：帶 preprocessor 求值的全量掃描，找出「一活一死分散在不同檔案」的地雷 | `03` §8.1.8（輪次 36 新增） |
 | `tools/audit_net_errors.py` | `NetError` 16 檔條數（含哨兵口徑）、**兩套副本比對**、在地化字串對齊 | `03` §5.2（輪次 36 新增） |
+| `tools/audit_struct_layout.py` | **逐欄位比對文件表格 vs 原始碼 struct**（集合／順序／型別三軸，帶 profile 求值）；`--traps` 列出「先 define 後 undef」的 38 個陷阱巨集 | `03` §3 全節（輪次 37 新增） |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -235,6 +236,48 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | `SC_*` / `ST_*` 完整表 | §2.3 標「完整」但只列 `SC_*` | 少了 **`ST_*` 整層**（`ST_SAME_SERV_GROUP` / `ST_MASK_BIT`） | **A ↑** | ❌ 已補；`SC_MASK_BIT` 寫法改 `0x0F00` |
 | `NetError_def*.h` 有兩套副本 | 未提及 | `Common/`（1,367 條）與 `Common/Neterror/`（1,407 條），md5 不同 | **A（新）** | 🔴 只引用一套會對不上 |
 
+### 3.1c 結構佈局的輪次 37 全量覆核（`03` §3）
+
+用 `tools/audit_struct_layout.py` 把 `03` §3 列出的 **17 個 `DECL_DATA`** 逐一比對
+（集合／順序／型別；求值對象 = TWHK profile，737 個生效巨集）：
+
+| struct | 原始碼成員 | 文件欄位 | 共同欄位順序 | 判定 |
+|---|---|---|---|---|
+| `KUnitInfo` | **57** | 54（含 7 個 `#else`） | 47 ✅ | ❌ **文件漏 10 個活欄位** |
+| `KUnitSkillData` | **9** | 8 → **已補** | 9 ✅ | ❌ 漏 `m_nTheNumberOfSkillPagesAvailable` |
+| `KServerInfo` | 11 | 11（`m_wstrIP` 誤標） | 11 ✅ | ❌ `SERV_PRIVATE_IP_SERVER_NETWORKING` 標成「開」，實為「關」 |
+| `KChannelInfo` | 11 | 11 | 11 ✅ | ✅ |
+| `KRoomInfo` | 29 | 29 | 29 ✅ | ✅ |
+| `KStat` | 5 | 5 | 5 ✅ | ✅ |
+| `KBuffFactor` | 8 | 8 | 8 ✅ | ✅ |
+| `KBuffInfo` | 3 | 3 | 3 ✅ | ✅ |
+| `KUnitBuffInfo` | 2 | 2 | 2 ✅ | ✅ |
+| `KDungeonClearInfo` | 5 | 5 | 5 ✅ | ✅ |
+| `KDungeonPlayInfo` | 4 | 4 | 4 ✅ | ✅ |
+| `KTCClearInfo` | 3 | 3 | 3 ✅ | ✅ |
+| `KLastPositionInfo` | 4 | 4 | 4 ✅ | ✅ |
+| `KUserGuildInfo` | 4 | 4 | 4 ✅ | ✅ |
+| `KItemAttributeEnchantInfo` | 3 | 3 | 3 ✅ | ✅ |
+| `KInventoryItemInfo` | 4 | 4 | 3 ✅ | ⚠️ `m_kItemInfo` 巢狀未展開（合理） |
+| `KSkillData` | 2 | 2 | 2 ✅ | ✅ |
+
+**14/17 完全吻合。18 個共同欄位的「順序」全部正確**（唯一 0 的是 `KSkillData`
+被文件寫成一行 `short m_iSkillID; UCHAR m_cSkillLevel;`，工具抓不到 —— 人工確認正確）。
+
+#### 🔴 最重要的發現：`ServerDefine.h` 有 38 個「先 `#define` 後 `#undef`」
+
+| | |
+|---|---|
+| 曾被 `#define` 過的巨集 | **778** |
+| TWHK 最終仍生效 | **737** |
+| **陷阱（被 define 過但最終關閉）** | **38** |
+
+即「`ServerDefine.h` 裡出現 `#define X`」**不等於 X 生效**。
+`SERV_PRIVATE_IP_SERVER_NETWORKING` 就是這樣被誤判成「開」的
+（`ServerDefine.h:2504` define、`4592` undef、`ServerDefine_TWHK.h` 完全不提）。
+
+好消息：拿 38 個去掃全 12 卷，**只有 `03` §3.11 一處**被寫成「開」。
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -411,7 +454,7 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 28 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 31 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -443,8 +486,11 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | 26 | `07` §5.1.1 | `PC_*` 常數數 | 37 | **38** | `KncSend.h` 逐值 | 少 1，且 10 個用通配字串無法搜尋 |
 | 27 | `03` §2.3 | `SC_*` 表標「完整」 | 只有 `SC_*` | 缺 **`ST_*` 整層** | `expand_performer_id.py` | §2.1 位元圖有 3 層、表格只有 2 層 |
 | 28 | `03` §5.3 | `ERR_ACCOUNT_BLOCK` | `03,02,04,01` | **`00,03,02,04,01`** | `audit_net_errors.py` | 漏列 `BLOCK_00` |
+| 29 | `03` §3.7 | `KUnitInfo` TWHK 欄位數 | 47 | **57** | `audit_struct_layout.py` | 漏 10 個在 TWHK 全開的欄位 ⇒ 序列化尾端錯位 |
+| 30 | `03` §3.5 | `KUnitSkillData` 欄位數 | 8 | **9** | `audit_struct_layout.py` | 漏 `m_nTheNumberOfSkillPagesAvailable` |
+| 31 | `03` §3.11 | `SERV_PRIVATE_IP_SERVER_NETWORKING` | 「開」 | **「關」** | `audit_struct_layout.py --traps` | `KServerInfo` 實際是單一 `m_wstrIP` |
 
-### 4.5.2 B 類：無法證實／內部不一致（共 11 項，**未改動，僅標記**）
+### 4.5.2 B 類：無法證實／內部不一致（共 13 項，**未改動，僅標記**）
 
 | # | 位置 | 問題 | 為何無法裁決 | 建議處置 |
 |---|---|---|---|---|
@@ -459,6 +505,8 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | 9 | `05` `SkillTable` **1,412 列** | 未區分「1,410 有 ID + 2 表頭」 | 純語意問題，數字本身對 | `10` 已註明 |
 | 10 | `NetError_def*.h` **兩套副本** | `Common/`（1,367 條）與 `Common/Neterror/`（1,407 條）內容不同 | **看不出哪一套參與編譯**（要追 `#include` 路徑與 vcxproj） | 引用時**必須寫明是哪一套**；`03` §5.2 用的是 `Neterror/` |
 | 11 | `DBE_UDP_CHECK_KICK_USER_NOT` 的兩份 guard | `UDP_CAN_NOT_SEND_USER_KICK_LOG` 與 `SERV_FIX_SYNC_PACKET_USING_RELAY` **不是** `X`/`!X` 關係 | 目前「恰好」一活一死，但不是設計上的保證 | 若有人打開 `UDP_CAN_NOT_SEND_USER_KICK_LOG` 就會重複定義，**建議在重寫時合併成單一聲明** |
+| 12 | `audit_struct_layout.py` 的「文件漏欄位」判定 | 工具只求值**單一 profile**，文件若刻意並列 `#ifdef`/`#else` 兩分支，`#else` 欄位會被報成「文件有、原始碼沒有」 | 無法從原始碼裁決「文件是有意並列還是寫錯」 | 已寫進工具 docstring 的「判讀邊界 1–3」；`KUnitInfo` 那 7 個判定為**刻意並列** |
+| 13 | 文件把多個 struct 併在同一節（§3.5／§3.6／§3.11） | 工具會把鄰居表格一起吃進來，`doc=` 數字偏大 | 排版導致，非內容錯誤 | 共同欄位的「順序」那一行仍可信；已用人工複核 8/3/2 等數字 |
 
 ### 4.5.3 本輪新發現、但**不屬於文件錯誤**的三件事
 
