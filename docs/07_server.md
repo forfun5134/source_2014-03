@@ -589,13 +589,13 @@ protected:
 
 | 遮罩 | 常數 | 值 | 成員數 | 取得函式（`KncSend.cpp:11-35`） |
 |---|---|---|---|---|
-| `PC_MASK_BIT` | `PC_*` | `0x0FF` | **37**（另有 `PC_MASK_BIT` 本身） | `GetPerformerClass()` |
+| `PC_MASK_BIT` | `PC_*` | `0x0FF` | **38**（另有 `PC_MASK_BIT` 本身） | `GetPerformerClass()` |
 | `SC_MASK_BIT` | `SC_*` | `0xF00` | **8** | `GetServerClass()` |
 | `ST_MASK_BIT` | `ST_*` | `0xF000` | **2** | `GetSendType()` |
 
 `SC_SIMULATION`(0x600) 有定義但**沒有任何 `PI_*` 用到它**。
 
-#### 5.1.1 `PC_*`（performer 類別，完整 37 個 + 1 個遮罩）
+#### 5.1.1 `PC_*`（performer 類別，完整 38 個 + 1 個遮罩）
 
 | 值 | 常數 | 用途 | TWHK 是否啟用 |
 |---|---|---|---|
@@ -620,9 +620,18 @@ protected:
 | 0x13 | `PC_LOG_DB_2ND` | 第二 LogDB | ✅ |
 | 0x14 | `PC_NX_GMTOOL_TCP` | GM 工具中介 | ⚠️ 只有 `SetData`，無監聽端 |
 | 0x15 | `PC_CHAT_LOG_DB` | 聊天記錄 DB | ✅ |
-| 0x51-0x56 | `PC_KOG_BILLING_*` / `PC_PUBLISHER_*` | 海外計費／認證 | 依國別（TW 走 `PI_GS_PUBLISHER_BILLING`） |
+| 0x51 | `PC_KOG_BILLING_MANAGER` | 韓國 KOG 計費管理器 | ❌ 非 TW |
+| 0x52 | `PC_KOG_BILLING_DB` | 韓國 KOG 計費 DB | ❌ 非 TW |
+| 0x53 | `PC_PUBLISHER_AUTH` | 發行商認證 | 依國別 |
+| 0x54 | `PC_PUBLISHER_BILLING` | 發行商計費 | ✅ TW 走這個（`PI_GS_PUBLISHER_BILLING`） |
+| 0x55 | `PC_PUBLISHER_BILLING_DB` | 發行商計費 DB | ✅ |
+| 0x56 | `PC_PUBLISHER_AUTH_DB` | 發行商認證 DB | 依國別 |
 | 0x71 | `PC_AS_OTP_THREAD` | Asiasoft OTP | ❌ 非 TW |
-| 0x83-0x87 | `PC_GIANT_*` | 中國巨人網路 | ❌ 非 TW |
+| 0x83 | `PC_GIANT_AUTH` | 中國巨人網路：認證 | ❌ 非 TW |
+| 0x84 | `PC_GIANT_ROLEREG` | 同上：角色註冊 | ❌ 非 TW |
+| 0x85 | `PC_GIANT_INFO` | 同上：資訊 | ❌ 非 TW |
+| 0x86 | `PC_GIANT_BILLING` | 同上：計費 | ❌ 非 TW |
+| 0x87 | `PC_GIANT_COUPON` | 同上：優惠券 | ❌ 非 TW |
 | 0x90 | `PC_ID_PCBANG_AUTH_DB` | 印尼網咖 | ❌ 非 TW |
 | 0x91 | `PC_EVENT_DB` | 活動 DB | ❌ `SERV_ADD_EVENT_DB` 只在 BR/JP 定義（TWHK 無）⇒ `KGSEventDBThread` 不編譯 |
 | 0x92 | `PC_SCRIPT_DB` | 腳本 DB | ❌ `SERV_ADD_SCRIPT_DB` 只在 JP 定義（TWHK 無） |
@@ -632,6 +641,12 @@ protected:
 是唯一建立 DB 執行緒的工廠。它每個 `case KDBLayer::DC_*` 外面都包著 `#ifdef`；
 **國別巨集由 `ServerDefine_TWHK.h` 決定：生效 `#define` 49 個、被註解掉的 `//#define` 25 個**。
 本表的 ✅/❌ 就是照這個 `#ifdef` 鏈求值的結果。
+
+> 🔧 **輪次 36 覆核**：`KncSend.h:6-91` 實測 **38 個 `#define PC_*`**（不含
+> `PC_MASK_BIT` 本身）。本文原本寫「完整 **37** 個」，且用 `PC_KOG_BILLING_*`、
+> `PC_PUBLISHER_*`、`PC_GIANT_*` 三個通配字串各代替 6/5 個具體常數
+> —— 通配字串在文件裡**無法被搜尋**。現已全部展開成逐值表格，
+> 並確認 38 個都列到了（`0x51`…`0x56` 六個、`0x83`…`0x87` 五個）。
 
 **⚠️ 舊版本此表有多處錯誤**（本輪已修正）：
 `PC_NX_WEB` → 實為 `PC_NX_WEB_DB`；`PC_BILLING` 不存在（實為 `PC_NX_BILLING` / `PC_NX_BILLING_TCP`）；

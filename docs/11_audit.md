@@ -53,6 +53,9 @@
 | `tools/audit_simlayer_ticks.py` | `KGSSimLayer::Tick()` 每個呼叫點的 TWHK 編譯判定（`--md` 輸出表格） | `07` §1.2 |
 | `tools/audit_damage_enums.py` | `HIT_TYPE`/`REACT_TYPE`/`EXTRA_DAMAGE_TYPE` 的宣告值數 vs TWHK 生效值數 | `06` §3.2 |
 | `tools/audit_client_scale.py` | **`06` 全卷 64 項**規模數字的稽核（`06` 的 §0/§1.1/§2.2/§3.2/§3.3/§3.8.4/§7/§8）。含「剝／不剝註解」「區分／不區分大小寫」「遞迴／不遞迴」三軸口徑對照 | `06` 全卷（輪次 32 新增） |
+| `tools/audit_dup_decl.py` | 同檔重複 `DECL_PACKET`/`DECL_DATA`，兩種口徑（排除／含 `/* */`）+ guard 互斥性 + **TWHK 真衝突判定** | `03` §8.1.8（輪次 36 新增） |
+| `tools/audit_packet_shadow.py` | **跨檔遮蔽／互補宣告**：帶 preprocessor 求值的全量掃描，找出「一活一死分散在不同檔案」的地雷 | `03` §8.1.8（輪次 36 新增） |
+| `tools/audit_net_errors.py` | `NetError` 16 檔條數（含哨兵口徑）、**兩套副本比對**、在地化字串對齊 | `03` §5.2（輪次 36 新增） |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -74,6 +77,9 @@ python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / -
 python3 tools/audit_simlayer_ticks.py             # <1 秒（--md）
 python3 tools/audit_damage_enums.py               # <1 秒
 python3 tools/audit_client_scale.py               # 約 5 秒（--strip / --ci / -v）
+python3 tools/audit_dup_decl.py                   # <1 秒（--detail / --profile）
+python3 tools/audit_packet_shadow.py              # <1 秒（--detail）
+python3 tools/audit_net_errors.py                 # <1 秒（--dir Common）
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**
@@ -212,6 +218,22 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | 同檔兩份 `DECL_PACKET` | 17 組 | **C** | 只有抽驗 `EGS_SELECT_UNIT_ACK` |
 | `MAX_PACKET_SIZE` | 32,768 | **A** | 原始碼常數 |
 | DES/AES 金鑰、SPI 佈局 | 見 `02` §3 | **A** | 原始碼常數 |
+
+### 3.1b 協定與封包的輪次 36 全量覆核（`03`）
+
+| 斷言 | 舊值 | **實測** | 等級 | 判定 |
+|---|---|---|---|---|
+| 同檔重複 `DECL_PACKET` | **17 組**（C） | **15 組**（活，排除 `/* */`）／19 組（含塊註解） | **A ↑** | ❌ 17 對不上任一口徑，已改 15 |
+| 15 組中 guard 文字不互斥 | 「都是 `#ifdef` 二選一」 | **1 組**：`DBE_UDP_CHECK_KICK_USER_NOT`（`UDP_CAN_NOT_SEND_USER_KICK_LOG` vs `SERV_FIX_SYNC_PACKET_USING_RELAY`） | **A ↑** | ⚠️ TWHK 下恰好一活一死，但**打開前者就會重複定義** |
+| **跨檔互補宣告** | 未提及 | **1 個**：`EGS_GET_ITEM_FROM_LETTER_ACK`（`ClientPacket.h:4595` 活 8 欄位 vs `CommonPacket.h:9158` 死 10 欄位） | **A（新）** | 🔴 單檔掃描完全看不到 |
+| 跨檔同名（同 TU） | 未提及 | **2 組**：`EVENT_DATA`、`KRewardData` | **A（新）** | ✅ 兩份 guard **確實互斥**（`SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB` vs `SERV_EVENT_DB_CONTROL_SYSTEM`），任何國別都不撞；作者有留註解說明 |
+| include 展開後的同一 TU | 未提及 | `ClientPacket.h` → `CommonPacket.h` → `CommonPacket_Global.h` | **A（新）** | 三者同 TU ⇒ 跨檔同名就是潛在 ODR |
+| `NetError` 16 檔條數 | 1406/1406/1407/1423/1407/1402/1411/1407/1407/1426 + 6 個 0 | **16/16 全符** | **A ↑**（原未列級） | ✅ 文件值是「全部條目 − 哨兵 `ERR_SENTINEL`」，口徑已補 |
+| 在地化 6 檔字串對齊 | 「各提供 1407 條字串」 | **1,406 條**（= 主檔扣哨兵） | **A ↑** | ✅ 哨兵不對應字串，合理 |
+| `ERR_ACCOUNT_BLOCK` 順序陷阱 | 「排列為 03,02,04,01」 | **`00,03,02,04,01`**（9 個國別一致） | **A ↑** | ✅ 陷阱成立，但文件漏了 `BLOCK_00` |
+| `PC_*` 常數數 | **37**（`07` §5.1.1） | **38** | **A ↑** | ❌ 少 1；且 10 個常數名用通配字串代替，無法搜尋 |
+| `SC_*` / `ST_*` 完整表 | §2.3 標「完整」但只列 `SC_*` | 少了 **`ST_*` 整層**（`ST_SAME_SERV_GROUP` / `ST_MASK_BIT`） | **A ↑** | ❌ 已補；`SC_MASK_BIT` 寫法改 `0x0F00` |
+| `NetError_def*.h` 有兩套副本 | 未提及 | `Common/`（1,367 條）與 `Common/Neterror/`（1,407 條），md5 不同 | **A（新）** | 🔴 只引用一套會對不上 |
 
 ### 3.2 資料庫（`08`）
 
@@ -389,7 +411,7 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 24 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 28 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -417,8 +439,12 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | 22 | `02` | `SerializeTag` 25 | 25 | **27** | — | `eTAG_LAST` 不算但漏 2 個 |
 | 23 | `04` §7 | `.lua` / `config` / 其他 | 308 / 90 / 190 | **701 / 137 / 195** | `audit_asset_counts.py` | |
 | 24 | `05` §10 | `NewSkillTreeTable` / `.mdb` | 16 / 6 | **15 / 8** | `audit_excel_dims.py` | |
+| 25 | `03` §8.1 | 同檔重複 `DECL_PACKET` | 17 組 | **15 組**（活） | `audit_dup_decl.py` | 口徑未定義；17 對不上任一算法 |
+| 26 | `07` §5.1.1 | `PC_*` 常數數 | 37 | **38** | `KncSend.h` 逐值 | 少 1，且 10 個用通配字串無法搜尋 |
+| 27 | `03` §2.3 | `SC_*` 表標「完整」 | 只有 `SC_*` | 缺 **`ST_*` 整層** | `expand_performer_id.py` | §2.1 位元圖有 3 層、表格只有 2 層 |
+| 28 | `03` §5.3 | `ERR_ACCOUNT_BLOCK` | `03,02,04,01` | **`00,03,02,04,01`** | `audit_net_errors.py` | 漏列 `BLOCK_00` |
 
-### 4.5.2 B 類：無法證實／內部不一致（共 9 項，**未改動，僅標記**）
+### 4.5.2 B 類：無法證實／內部不一致（共 11 項，**未改動，僅標記**）
 
 | # | 位置 | 問題 | 為何無法裁決 | 建議處置 |
 |---|---|---|---|---|
@@ -431,6 +457,8 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | 7 | `04` 18 處「實測」 | 掛在 `data042.kom` 上 | **該檔不在 repo**（`04` 本身已註明） | 已標 B 級 |
 | 8 | `04` `.kom` **173 / 3.01 GB** | 來自外部 fork | 不在 repo | 已標 **C 級** |
 | 9 | `05` `SkillTable` **1,412 列** | 未區分「1,410 有 ID + 2 表頭」 | 純語意問題，數字本身對 | `10` 已註明 |
+| 10 | `NetError_def*.h` **兩套副本** | `Common/`（1,367 條）與 `Common/Neterror/`（1,407 條）內容不同 | **看不出哪一套參與編譯**（要追 `#include` 路徑與 vcxproj） | 引用時**必須寫明是哪一套**；`03` §5.2 用的是 `Neterror/` |
+| 11 | `DBE_UDP_CHECK_KICK_USER_NOT` 的兩份 guard | `UDP_CAN_NOT_SEND_USER_KICK_LOG` 與 `SERV_FIX_SYNC_PACKET_USING_RELAY` **不是** `X`/`!X` 關係 | 目前「恰好」一活一死，但不是設計上的保證 | 若有人打開 `UDP_CAN_NOT_SEND_USER_KICK_LOG` 就會重複定義，**建議在重寫時合併成單一聲明** |
 
 ### 4.5.3 本輪新發現、但**不屬於文件錯誤**的三件事
 

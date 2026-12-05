@@ -217,6 +217,8 @@ migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續�
 
 ### 2.3 `SC_*` 伺服器層級（完整）
 
+`KncWX2Server/Common/KncSend.h:93-101`，全部 7 個值 + 1 個遮罩：
+
 | 值 | 名稱 |
 |---|---|
 | 0x100 | `SC_CLIENT` |
@@ -226,7 +228,27 @@ migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續�
 | 0x500 | `SC_LOGIN` |
 | 0x600 | `SC_SIMULATION` |
 | 0x700 | `SC_GLOBAL` |
-| 0xF00 | `SC_MASK_BIT` |
+| **0x0F00** | **`SC_MASK_BIT`** |
+
+**第 4 層 `ST_*`（send type，位元 15..12）— 輪次 36 補**
+
+| 值 | 名稱 |
+|---|---|
+| 0x1000 | `ST_SAME_SERV_GROUP` |
+| **0xF000** | **`ST_MASK_BIT`** |
+
+> 🔧 **輪次 36 覆核**（`tools/expand_performer_id.py` + `KncSend.h` 逐值核對）：
+>
+> 1. **上表的 `0xF00` 要寫成 `0x0F00`**。原始碼是 `#define SC_MASK_BIT 0X00000F00`
+>    （大寫 `0X`、四位 `0F00`）。數值相同，但 §2.1 的位元圖已是 `0x0F00`，
+>    兩處寫法不一致會讓人以為是不同東西。
+> 2. **原文標題寫「完整」卻漏了整個 `ST_*` 層**。§2.1 的位元圖有 `[ ST_ ][ SC_ ][ PC_ ]`
+>    三層，§2.2 有 `PC_`、§2.3 有 `SC_`，`ST_` 卻沒有對應的表 ——
+>    而 `PI_GS_SERVER_SAME`（`0x001204`）就是靠 `ST_SAME_SERV_GROUP` 才存在的。
+>    現在補上。
+> 3. `PC_MASK_BIT` 是 `0x000000FF`、`SC_MASK_BIT` 是 `0X00000F00`、
+>    `ST_MASK_BIT` 是 `0x0000F000` —— 三個遮罩**互不重疊**，
+>    所以 `dwPI & MASK` 的取法正確。
 
 ### 2.4 投遞規則（`KncSend.cpp:37`）
 
@@ -896,6 +918,92 @@ DECL_PACKET( EGS_SELECT_UNIT_ACK )
 | **只有 `//#define`**（75） | `SERV_GUILD_FIND_AD`、`SERV_NEXON_COUPON_SYSTEM`、`SERV_COUNTRY_PH/TH/US/BR/CN`、`SERV_RECRUIT_EVENT_BASE`、`SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB`、`SERV_EVENT_COBO_DUNGEON_AND_FIELD`、`SERV_COUPON_EVENT`、`SERV_EVENT_BINGO`、`SERV_ITEM_ACTION_BY_DBTIME_SETTING`、`SERV_JUMPING_CHARACTER`… 等 |
 
 ⇒ **重寫時的 schema 數量分母是 1,947，不是 2,090，也不是 3,384。（§8.1.5 修正）**
+
+#### 8.1.8 🔴 輪次 36 全量重測：同檔重複的真值，以及文件漏掉的「跨檔」問題
+
+上面 §8.1 的「17 組」只算**同一個檔案內**的重複，而且只抽驗了一個。
+`tools/audit_dup_decl.py` + `tools/audit_packet_shadow.py` 做全量之後，
+發現三件事：
+
+**(1) 同檔重複：兩個口徑都不是 17**
+
+| 口徑 | 定義 | 組數 |
+|---|---|---|
+| A（活） | 排除 `/* */` 塊註解 | **15** |
+| B（含塊註解） | 把 `/* */` 內留作參考的舊版宣告也算 | **19** |
+
+差額 4 組全部是 `ClientPacket.h` 的 `EGS_GET_SKILL_REQ/ACK` 與
+`ServerPacket.h` 的 `DBE_RESET_SKILL_REQ/ACK`
+—— 它們在 `#else` 分支裡被 `/* */` 整段包住（`SERV_UPGRADE_SKILL_SYSTEM_2013` 的舊版佈局）。
+**文件的 17 對不上任何一個口徑**，應以 15（活）為準。
+
+**(2) 15 組裡有 1 組的 guard 文字上不互斥**
+
+`DBE_UDP_CHECK_KICK_USER_NOT` 出現在 `ServerPacket.h:10616` 與 `:10966`：
+
+| 位置 | guard | TWHK 狀態 |
+|---|---|---|
+| `:10616` | `UDP_CAN_NOT_SEND_USER_KICK_LOG` | `ServerDefine.h:2360` 是 **`//#define`** ⇒ 關閉 |
+| `:10966` | `SERV_FIX_SYNC_PACKET_USING_RELAY` | `ServerDefine.h:2366` 是 **活 `#define`** ⇒ 開啟 |
+
+⇒ 兩個 guard **不是** `X` / `!X` 的關係，只是「恰好」在 TWHK 下一活一死。
+若哪天有人把 `UDP_CAN_NOT_SEND_USER_KICK_LOG` 打開，這裡就會**重複定義**。
+（已經用 `--profile` 驗證：TWHK 下 0 組真衝突。）
+
+**(3) 🔴 文件完全沒提的「跨檔互補宣告」：1 個，而且是活的**
+
+```
+ClientPacket.h:4593    #ifdef SERV_TRADE_LOGIC_CHANGE_LETTER
+                       #else
+                       DECL_PACKET( EGS_GET_ITEM_FROM_LETTER_ACK ) { 8 個欄位 };
+                       #endif
+
+CommonPacket.h:9157    #ifdef SERV_TRADE_LOGIC_CHANGE_LETTER
+                       DECL_PACKET( EGS_GET_ITEM_FROM_LETTER_ACK ) { 10 個欄位 };
+                       #endif
+```
+
+`SERV_TRADE_LOGIC_CHANGE_LETTER` 在 `ServerDefine.h:3053` 是 `//#define`（關閉），
+所以 **TWHK 用的是 `ClientPacket.h` 那份 8 欄位版本**，`CommonPacket.h` 的
+10 欄位版本是死碼。
+
+⇒ **為什麼單檔掃描看不到**：兩份在不同檔案、互斥的 `#ifdef` 分支裡。
+   §8.1 的方法是「同一檔案內數兩次」，這一份在每個檔案裡都只出現一次。
+⇒ **為什麼更不能只看 `grep`**：`grep EGS_GET_ITEM_FROM_LETTER_ACK` 會看到兩份，
+   但無法判斷哪一份活。`tools/audit_packet_shadow.py --detail` 才有答案。
+
+**另外 2 組跨檔同名（`EVENT_DATA` / `KRewardData`）—— 已驗證是安全的**
+
+`CommonPacket.h:8663/8726` 與 `CommonPacket_Global.h:458/638` 同名，
+而 `CommonPacket.h:9940` **會 include** `CommonPacket_Global.h`
+⇒ 兩者在**同一個翻譯單元**。原文註解（作者自述）寫得很清楚：
+
+> `// ... 국내에서 예전에 CommonPacket.h 에 만들어 놓은거에 최신화 안하고
+> // 따로 여기 만들고, 국내 들어가면 여기꺼 그대로들어가면됨`
+> （國內版那時在 CommonPacket.h 做過一份、沒同步更新，這裡另做一份；
+>  韓國版進來的話用這裡這份就好）
+
+**實際驗證兩份的 guard 是互斥的**：
+`CommonPacket.h` 用 `SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB`、
+`*_Global.h` 用 `SERV_EVENT_DB_CONTROL_SYSTEM`，
+兩者在**任何國別**都不會同時定義（實測：只開前者 ⇒ 只有 `.h` 活；
+只開後者 ⇒ 只有 `_Global.h` 活；兩者都關 ⇒ 都不存在）。
+⇒ **這是作者刻意設計的「各國一份」，不是 bug**。但重寫時要選**哪一份**，
+不能兩份都抄。
+
+**(4) 順帶修正一個先前的 profile 錯誤**
+
+我一開始把 `KTDXLIB/Always.h` 也算進 TWHK profile，得到「活 1,822」。
+但伺服器專案的 include 路徑是
+`../Common;./;../CenterServer;./X2Data;../../X2/dat/Script;./nProtect`
+（`KncWX2Server/GameServer/GameServer_2010.vcxproj` 實查）——
+**沒有 `KTDXLIB`**，且 `KncWX2Server/` 內沒有任何檔案 include `Always.h`。
+⇒ `Always.h` 是**客戶端**的巨集檔，不能算進伺服器 profile。
+移掉之後得到 **活 1,688 / 死 402**，與 `tools/count_packets.py` 完全吻合。
+
+> ⚠️ **這個坑值得記住**：`Always.h` 裡有 `#define SERV_FIX_SYNC_PACKET_USING_RELAY`
+> 這類「名字很像伺服器巨集」的東西。把它算錯一次，
+> 就會有 48 個 `#ifdef` 的判斷全部翻轉，而且**每個數字看起來都還是合理的**。
 ⇒ **但 migration 期間仍必須保留那 245 個 EventID 的「空槽」**（否則 ID 位移）。
 
 ### 8.1.5 🔴 輪次 15 稽核：本節先前的「幽靈包 / 1,856」論述**不成立**
