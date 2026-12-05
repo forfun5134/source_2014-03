@@ -817,9 +817,13 @@ test('data042.kom header', async () => {
 | `STR_ID_*` 名稱數 | 30,536（+`STR_ID_EMPTY=-1`） | `04_assets.md` |
 | 伺服器 Lua 註冊 | 100 個（64 在 `ServerResource/`、36 從 KOM 載入） | `05_gamedata.md` |
 | `StatTable` 筆數 | 4,198 | `05_gamedata.md` |
-| `DropTable` 群組 | 508（2,523 筆） | `05_gamedata.md` |
-| `Item` 表列數 | 3,984 | `05_gamedata.md` |
+| `DropTable` 群組 | 508（2,523 筆，舊 `DropTable2.xls`）→ 已被 `DropTable3.xlsm` 取代 | `05_gamedata.md` §10.2 |
+| `Item` 表列數 | **14,928**（`ItemTemplet.xlsm`；`xlsx` 13,930、`xls` 3,984 皆為舊版） | `05_gamedata.md` §10.2 |
+| `DropGroup` 筆數 | **27,704**（`DropTable3.xlsm`；`DropTable2.xls` 只有 5,306） | `05_gamedata.md` §10.2 |
 | `SkillTable` 列數 | 1,412 | `05_gamedata.md` |
+| ScriptData 唯一權威檔 | 道具 `ItemTemplet.xlsm`（14,928 列）；任務 `QuestTable2.xlsx`（694）；掉落 `DropTable3.xlsm`（27,704） | `05_gamedata.md` §10.2 |
+| ScriptData VBA 匯出器 | **6 個 `.xlsm` 內建 `vbaProject.bin`**（不是外部工具） | `05_gamedata.md` §1.1 |
+| Excel 匯出的 Lua API | **17 個 `g_p*:Add*`**，全部對得上 `lua_tinker::decl` | `05_gamedata.md` §1.1 |
 | `Quest` 列數 | 694（+815 子任務） | `05_gamedata.md` |
 | `X2_STATE` 實際使用 | 22 個 | `06_gameplay_client.md` |
 | `USI_*` 玩家狀態 | 84 個 | `06_gameplay_client.md` |

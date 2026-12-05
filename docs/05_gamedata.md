@@ -22,22 +22,109 @@
 | **執行期 Lua** | `KncWX2Server/ServerResource/`（75 個 `.lua` + 6 個語系目錄） | 伺服器實際載入的**產物** |
 | **客戶端 Lua** | 打包在 `dataXXX.kom` 內（`Item.lua`、`SkillData.lua`、`DLG_*.lua` 等 **913** 個；其中 681 個是 `DLG_*`） | 客戶端顯示用 |
 
-流程（推得，因為匯出器不在原始碼中）：
+**匯出器就在 `.xlsm` 裡面**（見 §1.1）——不是「推得」，是實測抽出來的 VBA 原始碼：
 
 ```
-ScriptData/*.xls(x)
-      │  每個 xls 都有一個空的 "Gen Script" sheet + "CODE" 欄位
-      │  （用來產生 lua 的 `ITEM_TYPE["IT_WEAPON"]` 這類列舉字面值）
+ScriptData/*.xlsm（6 個，內含 vbaProject.bin）
+      │  按鈕 → *_Click() → BeginFile() 開檔 → Save*(ScriptFile) → EndFile()
+      │  BeginFile 用的是 Application.FileDialog(3)（人工選檔，不是固定路徑）
       ▼
-   [Excel VBA 巨集]        ← 未包含在原始碼倉庫
-      ▼
-ServerResource/*.lua  ──► 伺服器（CXSL* 解析）
+ServerResource/*.lua ──► 伺服器（CXSL* 解析）
       └──────────────► 打包進 dataXXX.kom ──► 客戶端（lua_tinker 解析）
+
+ScriptData/*.xls（10 個，無巨集）── 只能人工比對，沒有匯出路徑
 ```
 
-⚠️ **`ScriptData/*.xls` 內沒有 VBA 專案、也沒有匯出器執行檔**（實測 `grep -rn "Gen Script"` 在原始碼中 0 命中）。
-⇒ 重寫時**不能依賴 Excel 匯出流程**；必須把 `ServerResource/*.lua` 當成權威輸入，
-Excel 只用於「人類可讀的對照」與「批次編輯」。
+### 1.1 ⚠️ 修正：`ScriptData` **有** VBA 匯出器（6 個 `.xlsm`）
+
+先前本卷寫「`ScriptData/*.xls` 內沒有 VBA 專案、匯出器不在原始碼中」。
+**這只對 `.xls` 成立，對 `.xlsm` 是錯的。**
+
+用 `oletools/olevba` 抽 `xl/vbaProject.bin` 實測：
+
+| 檔案 | VBA 模組數 | 匯出函式 |
+|---|---|---|
+| `ItemTemplet.xlsm` | 34（20 個空 Sheet） | **17 個 `g_p*:Add*` 呼叫** |
+| `DropTable3.xlsm` | 12 | `DropTable:AddToGroup` / `AddMonsterDropInfo` / `AddHenirDropInfo` / `AddExtraStageDropInfo` / `AddStaticDropInfo` / `AddBattleFieldNpcDropInfo` |
+| `NewSkillTreeTable.xlsm` | 19 | `g_pSkillTree:AddSkillTemplet_LUA`、`AddSkillTreeTemplet_LUA` |
+| `HenirResult.xlsm` | 6 | `AddHenirResultItemInfo` / `AddHenirResultItemGroup`（`SaveToFile`） |
+| `ComboTree.xlsm` | 48 | 以 `ExtractScript` 逐 sheet 輸出（手動選檔） |
+| `StringTableGeneral.xlsm` | 4 | **三個**輸出：`WriteStringTable`（TSV）、`WriteEnumHeader`（`STR_ID_*` 列舉）、`WriteLua`（`STR_ID → ID` 對照） |
+
+**`ItemTemplet.xlsm` 的 17 個 Lua API 全部能在客戶端原始碼裡找到對應的
+`lua_tinker::decl`**（這就是「Excel 是權威來源」的實證）：
+
+| VBA 呼叫 | 客戶端註冊位置 |
+|---|---|
+| `g_pItemManager:AddItemTemplet` | `X2Lib/X2ItemManager.cpp:169` |
+| `g_pManufactureItemManager:AddManufactureTemplet` | `X2Lib/X2ItemManager.cpp:170` |
+| `g_pCX2SetItemManager:AddSetItemData_LUA` | `X2Lib/X2ItemManager.cpp:172` |
+| `g_pCX2SocketItem:AddSocketData_LUA` / `AddSocketGroup` / `AddSocketRandomData` | `X2Lib/X2SocketItem.cpp:56` |
+| `g_pCX2EnchantItem:AddEnchantData_LUA` / `AddEnchantRequire_LUA` | `X2Lib/X2EnchantItem.cpp:37` |
+| `g_pCX2NpcExtraAbility:AddNPCExtraAbility_LUA` | `X2Lib/X2UnitManager.cpp:362` |
+| `g_pSkillTree:AddSkillTemplet_LUA` / `AddSkillTreeTemplet_LUA` | `NewSkillTreeTable.xlsm` |
+
+⇒ **重寫時這 17 個 Lua 入口就是「企劃 Excel → 執行期資料」的完整介面**，
+不需要猜測格式：VBA 產生的 Lua 片段用的就是這些函式名。
+
+### 1.2 匯出器的三個行為細節（重寫時必須複製）
+
+**（a）`StringTableGeneral.xlsm` 產生的是 C++ 列舉，不是 JSON**
+
+`MakeStringTable.bas` 的 `WriteEnumHeader` 逐字寫出：
+
+```vb
+ScriptFile.Write "#ifdef __NEVER_DEFINED_MACRO__" & vbNewLine & _
+                 "#define _ENUM(VAL) VAL," & vbNewLine & "enum" & vbNewLine & _
+                 "{" & vbNewLine & "#endif" & vbNewLine & vbNewLine
+ScriptFile.Write "_ENUM( STR_ID_EMPTY = -1 )" & vbNewLine
+'   ... 逐列 ...
+ScriptFile.Write "_ENUM( " & <ENUM 欄> & " )" & vbTab & vbTab & "// " & <STRING 欄> & vbNewLine
+```
+
+⇒ 這正是 `StringID_def*.h` 的產生器。
+**⇒ 30,536 個 `STR_ID_*` 的權威來源是 `StringTableGeneral.xlsm` 的 `StringTable` sheet（2,614 列）。**
+⚠️ 2,614 ≠ 30,536：`StringTable` sheet 只涵蓋 `StringTableGeneral` 這一份，
+另外還有 `StringID_def*.h` 的其他來源（見 §9）。重寫時要逐一比對，不能假設單一來源。
+
+`WriteStringTable` 產出的是 **TSV**（`ID<TAB>STRING<NL>`），
+`WriteLua` 產出的是 **`ENUM<TAB><TAB> = ID`** 的 Lua 賦值。
+
+**（b）所有 `BeginFile` 都用 `Application.FileDialog(3)` 讓人工選路徑**
+
+```vb
+Private Function GetNewFile(strTitle) As String
+    Set dlgOpen = Application.FileDialog(3)   ' msoFileDialogOpen
+    ...
+End Function
+Public Function BeginFile(ScriptFile, UnicodeFlag)
+    Set ScriptFile = FileSystemObj.OpenTextFile(FileName, 2, True, UnicodeFlag)
+End Function
+```
+
+⇒ **匯出路徑沒有寫死在程式裡**（所以無法從 VBA 反推 `.lua` 的檔名）。
+⇒ 重寫時**不要試圖還原「哪個 sheet 匯出成哪個 `.lua`」**，
+而應該用「VBA 產生的 Lua API 名」反查（§1.1 的表）。
+
+**（c）編碼不一致：`UnicodeFlag` 0 與 −1 混用**
+
+| 呼叫 | `UnicodeFlag` | 實際編碼 |
+|---|---|---|
+| `Item_Click`、`SetItem_Click`、`ItemExchangeTable_Click`、`ManufactureResultTable_Click`、`NPCExtraAbility_Click`、`AttribEnchantRequire_Click` | **0** | ANSI（CP949） |
+| `AttribEnchantItem_Click`、`OptionItemData_Click`、`SocketItemTable_Click`、`RandomItem_*_Click`、`ManufactureItem_Click` | **−1** | **UTF-16LE** |
+
+但客戶端讀 Lua 時**明確要求 UTF-8**：
+
+```cpp
+// KTDXLIB/KTDXCommonFunc.h:1122  ConvertFileAnsiToUTF8()
+fputc( 0xEF, destFile ); fputc( 0xBB, destFile ); fputc( 0xBF, destFile );  // UTF-8 BOM
+```
+（而且它會先檢查前 3 bytes 是否已是 `EF BB BF`，是就**直接跳過不轉換**。）
+
+⇒ 這解釋了為什麼 `DropTable3.xlsm` 的 VBA 第一行是
+`"-- lua header. UTF-8 인코딩 인식을 위해 이 줄은 지우지 마세요"`（「為了讓 UTF-8 編碼被辨識，請勿刪除本行」）。
+⇒ **重寫時必須明確定義一種編碼（建議 UTF-8 with BOM），不能沿用這種 ANSI/UTF-16 混雜。**
+⇒ 也解釋了為什麼 server Lua 是 UTF-8-BOM、而 Excel 內的註解是 CP949。
 
 ---
 
@@ -778,39 +865,166 @@ while ( 0.0f < fDropRateCopy ) {
 
 ---
 
-## 10. Excel 檔清單（`ScriptData/`）
+## 10. ScriptData 逐一核對（`openpyxl` / `xlrd` 實測）
 
-| 檔案 | 型態 | 大小 | 說明 |
+### 10.1 檔案清單與真實維度
+
+**`.xlsm`（6 個，含 VBA 匯出器，見 §1.1）**
+
+| 檔案 | 大小 | sheets | 主要 sheet 的真實維度 |
 |---|---|---|---|
-| `ArcadeResult.xls` | xls | — | 小遊戲結算 |
-| `AttribNpcTable.xls` | xls | — | 屬性 NPC（`DIFFICULTY_LEVEL` −1/0/1） |
-| `CashItemInfo.xls` | xls | — | 現金道具 |
-| `ComboTree.xlsm` | xlsm | — | 連段樹 |
-| `DropTable2.xls` | xls | — | 掉落（`DropGroup` 5,306 列） |
-| `DropTable3.xlsm` | xlsm | — | 掉落（新版） |
-| `ExpTable.mdb` | **MDB（Jet 4）** | — | 經驗表 |
-| `ExpTable.xls` | xls | 81 列 | L2 = 600、L3 = 1300 |
-| `HenirResult.xlsm` | xlsm | — | 赫尼爾結算 |
-| `ItemTemplet.{xls,xlsm,xlsx,accdb,mdb}` | 多格式 | — | **五種格式並存**（歷史遺留） |
-| `NPCStat.xls` | xls | 1,393 列 | NPC 能力 |
-| `NPC_Group.xlsx` | xlsx | — | NPC 群組 |
-| `NewSkillTreeTable.xlsm` | xlsm | 18 sheets | 技能樹（見 §5.3） |
-| `NpcStat.mdb` | MDB | — | NPC 能力（舊） |
-| `PVPResultTable.{mdb,xls}` | MDB + xls | — | PvP 結算 |
-| `QuestTable.xls` | xls | 546×80 | 任務（舊） |
-| `QuestTable2.xlsx` | xlsx | 694×105 | 任務（新） |
-| `StatTable.{mdb,xls}` | MDB + xls | 26 sheets（xls） | 能力表 |
-| `StatTable_xls+t+d¦µ¦².txt` | txt | — | 說明檔（韓文，指出 StatTable 由程式自動產生） |
-| `StringFilter.{mdb,xls}` | MDB + xls | NickName 267 + Word 1,391 | 禁用詞 |
-| `StringTableGeneral.xlsm` | xlsm | 2,614×16,384 | 字串表 |
-| `TitleTable.xls` | xls | ID ≤ 31999 | 稱號 |
-| `UnitTemplet.mdb` | MDB | — | 單位樣板 |
+| `ComboTree.xlsm` | 0.7 MB | **47** | `Menu` 1×1 + 45 個角色/轉職 sheet，**每個 200×30**（`Eve_NS` 202×30、`Eve_EP` 204×30）+ `Sheet1` 1×1 |
+| `DropTable3.xlsm` | 4.1 MB | **11** | `DropGroup` **27,704×14**、`ItemDataSeet` **52,543×17**、`NpcDropTable` 1,860×80、`HenirNpcDropTable` 755×80、`ExtraStageNpcDropTable` 711×78、`BattleFieldNpcDropTable` 164×80、`StaticDropTable` 133×49、`BattleFieldStaticDropTable` 123×49 |
+| `HenirResult.xlsm` | 0.4 MB | **6** | `ItemID` **14,961×2**、`HenirItemGroup` 72×8、`HenirItemResult` **13×5**、`Config` 11×3 |
+| `ItemTemplet.xlsm` | 15.1 MB | **19** | `Item` **14,928×118**、`RandomItemGroup` 8,331×11、`ExchangeTable` 7,879×11、`ManufactureResultGroup` 4,712×4、`ManufactureTable` 2,182×16384、`SocketItem` 1,758×16383、`SpecialAbility` 1,569×16、`SetItem` 578×16、`SocketGroup` 968×6、`Ver.` 1,802×16、`Lua생성` 277×10（**全空**） |
+| `NewSkillTreeTable.xlsm` | 0.4 MB | **18** | `SkillTable` **1,412×31**、`SkillEnum` 315×13、16 個角色 sheet **各 43×20** |
+| `StringTableGeneral.xlsm` | 0.2 MB | **3** | `StringTable` **2,614×16384**、`Tool` 1×1、`Sheet3` 1×1 |
 
-**MDB 檔**：實測 `ItemTemplet.mdb` 等**不是 OLE2 結構**（`file` 顯示 `Standard Jet DB`），
-可用 `mdbtools` 讀取，但內容多為舊版備份。**以 xls/xlsx 為準**。
+**`.xls`（10 個，無 VBA）**
 
-**多格式並存的意義**：同一份資料有 `.xls`（舊）、`.xlsm`（含巨集）、`.xlsx`（新）、`.mdb`（更舊）、`.accdb`（最新）。
-重寫時必須**明確指定採用哪一個**，並記錄該檔的雜湊值。
+| 檔案 | 大小 | sheets | 主要 sheet |
+|---|---|---|---|
+| `ArcadeResult.xls` | 2.4 MB | 10 | `ArcadeExpResult` / `ArcadeEDResult` / `ArcadeItemResult` **各 561×43**、`ArcadeItemGroup` 3,326×4、`아이템 리스트` 13,915×3 |
+| `AttribNpcTable.xls` | 1.2 MB | 10 | `AttribNpcTable` **35×37**、`NoDropNpc` 715×2、`NPCID` 1,378×2、`AttribDropGroup` 358×4、`AttribDropTable` 81×4、`참고` 458×2 |
+| `CashItemInfo.xls` | 0.2 MB | 3 | `상품정보` **17×37**、`CashItemResolveTable` 468×5 |
+| `DropTable2.xls` | 7.1 MB | 5 | `DropGroup` **5,306×5**、`DropTable` 959×80、`ItemDataSeet` 13,895×11、`StaticDropTable` 105×19 |
+| `ExpTable.xls` | 0.1 MB | 3 | `Sheet1` **81×3**（L1..L80） |
+| `ItemTemplet.xls` | 8.5 MB | 15 | `Item` **3,984×103**、`RandomItemGroup` 1,854×5、`ManufactureTable` 1,653×10、`SpecialAbility` 1,564×16、`SocketItem` 443×55、`Ver.` 57×11 |
+| `NPCStat.xls` | 2.9 MB | 6 | `NPCStat` **1,395×25**、`NPC Enum` 1,393×3、`NPC능력치 설정 공식 개편안` 1,421×38、`평균 스탯 시트` 84×17 |
+| `PVPResultTable.xls` | 0.3 MB | 5 | 4 個角色 sheet **各 81×19**、`LEVEL_DIFFERENCE` 6×2 |
+| `QuestTable.xls` | 4.3 MB | 4 | `Quest` **546×80**、`SubQuest` 730×22、`링크 데이터 테이블` 14,743×8 |
+| `StatTable.xls` | 0.4 MB | **26** | `Lua생성`（空）+ **25 個角色/轉職 sheet，每個 81×6** |
+| `TitleTable.xls` | 1.2 MB | 7 | `TitleTable` **90×29**、`TitleMission` 90×18、`SubTitleMission` 106×26、`아이템 옵션` 1,659×3、`몬스터,던전ID` 449×8、`Config` 53×7 |
+| `StringFilter.xls` | 0.1 MB | 3 | `NickName` **267×2**、`Word` **1,391×2** |
+
+**`.xlsx`（2 個，無 VBA，但比 `.xlsm` 新）**
+
+| 檔案 | 大小 | sheets | 主要 sheet |
+|---|---|---|---|
+| `ItemTemplet.xlsx` | 13.9 MB | **18** | `Item` **13,930×118**、`RandomItemGroup` 7,818、`ExchangeTable` 7,879、`ManufactureResultGroup` 4,640、`SetItem` 363 |
+| `NPC_Group.xlsx` | 0.7 MB | 6 | `INFO` 458×14、`Ruben` 654×30、`Elder` 741×36、`Besma` 917×40、`Aleta` 587×28、`경험치 개편 기획` 208×41 |
+| `QuestTable2.xlsx` | 1.0 MB | 5 | `Quest` **694×105**、`SubQuest` **815×22**、`링크 데이터 테이블` 15,141×13、`Sheet2` 814×4 |
+
+**`.mdb` / `.accdb`（6 個）**：`ExpTable.mdb`、`ItemTemplet.mdb`（8.0 MB）、`ItemTemplet.accdb`（1.9 MB）、
+`NpcStat.mdb`、`PVPResultTable.mdb`、`StatTable.mdb`、`StringFilter.mdb`、`UnitTemplet.mdb`。
+全部是 `Standard Jet DB`（`ItemTemplet.accdb` 例外，是 ACE）。
+
+### 10.2 版本判定（哪一份才是權威）
+
+同一份資料最多有 **5 種格式**並存。用列數比對可以定出「新 → 舊」的順序：
+
+| 資料 | 候選 | 列數 | 判定 |
+|---|---|---|---|
+| **道具** | `ItemTemplet.xlsm` | `Item` 14,928 / 118 欄 | ✅ **最新**（比 `.xlsx` 多 998 列） |
+| | `ItemTemplet.xlsx` | `Item` 13,930 / 118 欄 | 次新（無 VBA，不能匯出） |
+| | `ItemTemplet.xls` | `Item` 3,984 / 103 欄 | 舊（少 15 欄） |
+| **任務** | `QuestTable2.xlsx` | `Quest` 694 / `SubQuest` 815 | ✅ **最新** |
+| | `QuestTable.xls` | `Quest` 546 / `SubQuest` 730 | 舊（少 148 列 / 85 列） |
+| **掉落** | `DropTable3.xlsm` | `DropGroup` 27,704 | ✅ **最新**（是 `DropTable2` 的 5.2 倍） |
+| | `DropTable2.xls` | `DropGroup` 5,306 | 舊 |
+| **技能樹** | `NewSkillTreeTable.xlsm` | `SkillTable` 1,412 | 唯一有 SkillTable 的檔 |
+| **NPC 能力** | `NPCStat.xls` | `NPCStat` 1,395 | ✅（`NpcStat.mdb` 為舊） |
+
+⇒ **判定規則：同資料多格式時，一律取「列數最多 + 有 VBA」的那一份。**
+`ItemTemplet` 三份的欄位數差異（118 / 118 / 103）證明 `Item` sheet **是追加欄位演化**，
+不是重新設計 ⇒ **舊格式可以直接丟棄，不需要 merge。**
+
+### 10.3 「`Lua생성`」與「`Gen Script`」sheet 的真相
+
+幾乎每個工作表都有名為 `Lua생성`（韓文「Lua 產生」）或 `Gen Script` 的 sheet。
+**實測全部是空的或只剩按鈕殘骸**：
+
+| 檔案 | sheet | 實測 |
+|---|---|---|
+| `ItemTemplet.xlsm` | `Lua생성` | `dimensions = I1:J277`，**277 列全部 `None`**（純格式，無資料） |
+| `HenirResult.xlsm` | `Gen Script` | 1×1，無內容 |
+| `ArcadeResult.xls` | `Gen Script` | 0×0 |
+| `AttribNpcTable.xls` | `Gen Script` | 0×0 |
+| `StatTable.xls` | `Lua생성` | 0×0 |
+| `ExpTable.xls` | `Lua생성` | 0×0 |
+| `TitleTable.xls` | `Gen Script` | 0×0 |
+
+⇒ **這些 sheet 是「巨集按鈕的擺放位置」，不含資料。**
+真正的匯出邏輯在 `vbaProject.bin` 的模組裡（§1.1），不是在這些 sheet 的公式裡。
+
+### 10.4 `Item` sheet 的欄位契約（118 欄是怎麼用的）
+
+`ItemTemplet.xlsm` 的 `Item.bas` 用 **`Range("<代號>1").Offset(i,0)`** 取值，
+也就是「**第一列的欄位名就是欄位代號**」——和 ODBC 的 `m_usColumNum` 一樣是**位置契約**。
+實測欄位代號從 `A1` 到 **`DH1`**（= 第 112 欄），且**跳號**（`E1`、`F1`、`O1`、`P1`、`Q1`、`AJ1`、`AK1`、`AL1`、`AM1`、`BU1`、`BY1`、`DH1`…）。
+
+產出的 Lua 片段範例（`SaveDrop`）：
+
+```lua
+g_pItemManager:AddItemTemplet
+{
+    m_ItemID = 12345,
+    m_Name = "…",
+    m_Description = "…",
+    m_ModelName = "…",
+    m_TextureChangeXETName = "…",
+    m_AniXETName = "…",
+    m_ModelName1 = "…",       -- dmlee 2008.12.12 이브 무기 두번째 메시
+    m_FrameOffsetLenaZ = 0,
+    m_FrameOffsetAishaX = 0,
+    m_EqipPosition = EQIP_POSITION["EP_QUICK_SLOT"],
+    m_Stat = { m_fBaseHP = 0, … },
+    m_SpecialAbilityList = { … },
+    SOCKET_OPTION = { … },
+    ATTACHED_MESH = { … },
+    ATTACHED_PARTICLE = { … },
+}
+```
+
+三個必須注意的點：
+
+1. **`If … <> 0 Then` / `If … <> "" Then` 的省略語意**
+   VBA **只在值非空/非零時才寫那一行**。⇒ **Lua 端「欄位不存在」等於「預設值」**，
+   而預設值是由 C++ 端 `CX2Item` 的建構子決定的，不是 `0`。
+   ⚠️ **重寫時如果一律輸出所有欄位（哪怕是 0），行為會改變**（覆蓋掉 C++ 預設值）。
+2. **`` 與 `""` 的差異**：`Range(...).Value` 對空格回傳 `Empty`，
+   VBA 比較 `<> 0` 為真、`<> ""` 為假 ⇒ 數值欄位空 = `0`，字串欄位空 = 不寫。
+3. **`m_EqipPosition` 有硬寫死的排除條件**：
+   `If … <> "EQIP_POSITION[""EP_QUICK_SLOT""]" Then` —— 快速欄位不寫。
+
+⇒ **重寫的資料管線必須「保留省略語意」**，不能「全部展開為 0」。
+建議：`struct()` 用 `optional` 欄位 + C++ 端預設值表，而不是用 `0` 填滿。
+
+### 10.5 交叉驗證：Excel ↔ 執行期 Lua ↔ 伺服器
+
+| 驗證 | 結果 |
+|---|---|
+| `ItemTemplet.xlsm` 的 17 個 `g_p*` API | 逐一驗證：`g_pCX2EnchantItem` / `g_pCX2SetItemManager` / `g_pCX2SocketItem` / `g_pItemManager` / `g_pManufactureItemManager` / `g_pSkillTree` = **client + server 都有**；`g_pCX2NpcExtraAbility` = **只有 client**；`g_pRandomItemManager` = **只有 server**（§1.1 表） |
+| `g_pRandomItemManager` | ⚠️ **客戶端 0 命中、伺服器 1 命中**：`KncWX2Server/Common/X2Data/XSLRandomItemManager.cpp:66`。⇒ **這個 Excel 匯出的是伺服器專用 Lua** |
+
+**伺服器側 `g_p*` 註冊（`KncWX2Server/Common/X2Data/*.cpp`，共 17 個）**：
+
+`g_pBattleFieldManager`、`g_pCX2EnchantItem`、`g_pCX2SetItemManager`、`g_pCX2SocketItem`、
+`g_pDungeonManager`、`g_pEDInventoryExpand`、`g_pGuildManager`、`g_pItemManager`、
+`g_pManufactureItemManager`、`g_pPartyManager`、`g_pPetManager`、`g_pQuestManager`、
+`g_pRandomItemManager`、`g_pResolveItemManager`、`g_pRidingPetManager`、`g_pSkillTree`、
+`g_pSynthesisManager`
+
+**客戶端側 `g_p*` 註冊（`X2Lib/*.cpp`）共 52 個。兩邊交集 12 個**：
+⇒ **同一個 Excel 匯出的 Lua 片段可以同時被客戶端與伺服器吃**，
+但 `g_pRandomItemManager` / `g_pEDInventoryExpand` / `g_pPartyManager` /
+`g_pResolveItemManager` / `g_pSynthesisManager` **只有伺服器有**。
+⇒ **重寫時把「Lua API 名」當成資料契約是可行的，但必須逐 API 標明「client / server / both」。**
+| `StringTableGeneral.xlsm` 的 `STR_ID_*` | `STR_ID_EMPTY = -1` 硬寫在第一行，與 `StringID_def*.h` 一致 |
+| `ScriptData` 檔數 | **30** = 12 `.xls` + 3 `.xlsx` + 6 `.xlsm` + 7 `.mdb` + 1 `.accdb` + 1 `.txt` |
+
+**多格式並存的意義**（以列數實測修正）：
+
+| 資料 | 最舊 | → | 最新 |
+|---|---|---|---|
+| 道具 | `ItemTemplet.mdb` | `ItemTemplet.xls`（3,984 列） | **`ItemTemplet.xlsm`（14,928 列）** |
+| 任務 | `QuestTable.xls`（546） | | **`QuestTable2.xlsx`（694）** |
+| 掉落 | `DropTable2.xls`（5,306） | | **`DropTable3.xlsm`（27,704）** |
+
+⇒ **「`.xlsx` 比 `.xlsm` 新」這個假設是錯的**（本卷先前的寫法）。
+實測 `ItemTemplet.xlsx` 只有 13,930 列，**比 `.xlsm` 少 998 列**。
+正確規則是「**列數最多 + 有 VBA**」那一份才是權威（§10.2）。
+重寫時必須**明確指定採用哪一個檔案 + 記錄 SHA-256**。
 
 ---
 
