@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 45。
+> 最後更新：輪次 46。
 
 ---
 
@@ -787,6 +787,164 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 | `STR_ID` 宣告名 30,536 ↔ `30,535 連續編號 + STR_ID_EMPTY` | ✅ `30,535 + 1 = 30,536` |
 | `StringTable` `ID` 0…2612 連續 ↔ `ENUM` = `STR_ID_<ID>` | ✅ 逐列吻合 |
 
+### 3.1l `05` §9 掉落系統的輪次 46 覆核 —— `KLottery` 逐位元描述
+
+`KLottery::Decision()` 的**結構描述完全正確**（`<=`、`std::map` 升序、`CASE_BLANK`、
+`minstd_rand(42u)`、`Seed(time(0))` 在 `BaseServer.cpp:301` 全都逐字吻合）。
+但**移植程式碼的分母錯了**，且 §9.1 的檔案清單有兩個錯。
+
+#### (a) 逐字吻合的部分
+
+| 斷言 | 實測 | 判定 |
+|---|---|---|
+| `static boost::minstd_rand generator(42u)` | `Lottery.cpp:119` ✅ | ✅ |
+| `std::map<int, KCaseUnit> m_mapCase`（升序） | `Lottery.h:88` ✅ | ✅ |
+| `if (dRoulette <= dAccumulate)` 用 `<=` | `Lottery.cpp:140` ✅ | ✅ |
+| `CASE_BLANK = -1` | `Lottery.h:12` ✅ | ✅ |
+| `AddCaseIntegerCast` 門檻 `static_cast<int>(...) > 100` | `Lottery.cpp:85` ✅ | ✅ |
+| `KDropTable::AddToGroup_LUA` 呼叫它 | `KDropTable.cpp:468` ✅ | ✅ |
+| `KLottery::Seed( static_cast<int>(std::time(0)) )` | `BaseServer.cpp:301` ✅ | ✅ |
+| `AddToGroup` 2,523 筆 / 508 群組 | **2,523 / 508** ✅ | ✅ |
+| 群組大小 1×308、2×74、8×59、16×21、4×13 | **全部吻合** ✅ | ✅ |
+
+#### (b) 🚨 `boost::uniform_real` 的分母寫錯（`M-1` 應為 `M-2`）
+
+舊文移植版寫：
+
+```ts
+return (this.s - 1) / 2147483646;   // ❌ 分母錯
+```
+
+`boost::minstd_rand` 的 `min() = 1`、`max() = 2147483646`
+⇒ `uniform_real` 的公式是 `(x - min) / (max - min) * (b - a) + a`
+⇒ **分母是 `max − min = 2147483645`**，不是 2147483646。
+
+* 誤差量級：相對 `≈ 4.7×10⁻¹⁰`（單次抽取值差 `≈ 1.5×10⁻¹¹`）。
+* **為什麼不能忽略**：`dRoulette <= dAccumulate` 在**恰好相等**的邊界會翻轉判定。
+  逐位元移植的要求就是「同樣種子 → 同樣結果」。
+* 已改為 `(this.nextRaw() - 1) / (2147483646 - 1)`。
+
+#### (c) LCG 常數可獨立複驗（不需要 boost）
+
+`minstd_rand` 是標準 LCG `x ← 16807·x mod 2^31−1`，可用已知序列驗證：
+
+| 種子 | 前 3 個 raw 值（實測） |
+|---|---|
+| `seed(1)` | **16807**、**282475249**、**1622650073** |
+| `seed(42)` | **705894**、**1126542223**、**1579310009** |
+
+⇒ 常數 `16807` 與模數 `2147483647` 正確 ✅。
+乘積上界 `16807 × 2147483646 ≈ 3.61×10¹³ < 2^53` ⇒ **JS `number` 不溢出**，可安全移植。
+
+#### (d) 🚨 `seed()` 的 `|| 1` 只對「餘數為 0」正確
+
+舊文：`seed(n) { this.s = n % 2147483647 || 1; }`
+
+* 正確之處：`n % M == 0` ⇒ `state = 1`（符合 boost `linear_congruential_engine`）。
+* **不足之處**：JS 的 `%` 對負數回傳負值，C++ 的 `%` 也是（實作定義，MSVC 取被除數符號）
+  ⇒ 兩邊在 `time(0)` 為正時一致，**但若種子為負，行為需另議**。
+* 本專案 `static_cast<int>(time(0))` 在 2038 前恆正 ⇒ **實務上安全**，已在文件中註明。
+
+#### (e) 🚨 §9.1 的註冊清單有兩個錯
+
+`CN/KDropTable::RegScriptName` 逐字實測（`CnSimLayer.cpp`）：
+
+| 行 | 檔 | 條件 | 實測 |
+|---|---|---|---|
+| :272 | `DropTable.lua` | 無條件 | 載入 |
+| :274 | `PvPDropTable.lua` | `#ifdef DUNGEON_ITEM` | ✅ 載入 |
+| :276 | `StaticDropTable.lua` | 無條件 | 載入 |
+| :277 | `DropData.lua` | 無條件 | 載入 |
+| **:280** | **`NpcExpTable.lua`** | `#ifdef DUNGEON_EXP_NEW` | ✅ 載入（**舊文漏列**） |
+| **:285** | **`PaymentItemTable.lua`** | `#ifdef SERV_DUNGEON_CLEAR_PAYMENT_ITEM` | ✅ 載入（**舊文漏列**） |
+| :290 | `HenirSpecialNpcDrop.lua` | `#ifdef SERV_NEW_HENIR_TEST` | ✅ 載入 |
+| :295-296 | `BattleFieldNpcDropTable.lua`、`BattleFieldStaticDropTable.lua` | `#ifdef SERV_BATTLE_FIELD_SYSTEM` | ❌ **兩行被 `//` 註解掉** |
+
+⇒ **生效的是 7 個，不是 6 個。**
+
+另外 `FieldBonusDrop.lua` **不是** `KDropTable` 的：
+它由 `CXSLBattleFieldManager::RegScriptName`（`CnSimLayer.cpp:481`）載入。
+舊文把它與 `KDropTable` 的 6 個並列 ⇒ **混淆了兩個不同的載入者**。
+
+> ⚠️ **「旗標開著但功能關閉」的陷阱**：`SERV_BATTLE_FIELD_SYSTEM` 在
+> `ServerDefine.h` **確實已 `#define`**，但兩行 `RegScriptName` 被 `//` 註解。
+> **只查 `#ifdef` 會誤判為生效** —— 必須同時看 `#ifdef` **和** 該行是否被註解。
+
+#### (f) 🚨 `DropTable.lua` 有 **6 份**，本節用的是頂層那份
+
+`find . -name "DropTable.lua"` 實測 6 份，資料量差異很大：
+
+| 檔案 | 行數 | `AddToGroup` | 群組 |
+|---|---|---|---|
+| `ServerResource/DropTable.lua`（**本節基準**） | **34,123** | **2,523** | **508** |
+| `ServerResource/CN/DropTable.lua` | 31,445 | 1,625 | 496 |
+| `ServerResource/US/DropTable.lua` | 31,377 | 1,623 | 495 |
+| `ServerResource/EU/DropTable.lua` | 31,336 | 1,582 | 487 |
+| `ServerResource/JP/DropTable.lua` | 30,004 | 1,592 | 488 |
+| **`ServerResource/TW/DropTable.lua`（目標）** | **30,061** | **1,594** | **489** |
+
+⇒ **TW 比頂層少 929 筆 `AddToGroup`、少 19 個群組**。
+§9.2 的所有統計（2,523/508/群組分佈）**都是頂層版**，
+但 **TW 才是重寫目標** ⇒ 已在 §9.1 加上醒目標記。
+（TW 版群組總和 `100.0`…`100.00000000000001`，無群組偏離 100 超過 1e-9。）
+
+#### (g) 🚨 「每個群組恰好 100.0」是錯的（浮點誤差真實存在）
+
+舊文：「`min 100.0 / max 100.0`，無一例外」。
+實測（頂層版 `double` 累加）：**`99.99999999999986` … `100.00000000000024`**。
+
+⇒ 這不是吹毛求疵 —— 它**正好解釋了 `AddCase` 為什麼寫 `> 100.000001`**。
+已改寫，並新增 §9.2.1 說明：
+
+| 函式 | 門檻 |
+|---|---|
+| `AddCase`（`Lottery.cpp:47`） | `> 100.000001`（浮點容差） |
+| `AddCaseIntegerCast`（`Lottery.cpp:83`） | `static_cast<int>(...) > 100`（**整數截斷**） |
+
+**掉落群組走的是 `AddCaseIntegerCast`** ⇒ 總和 100.5 會被 `int(100.5) == 100` 放行，
+只有 `>= 101` 才拒絕。**實測**：把 2,523 筆依 `float` 精度餵進該邏輯，**被拒 0 筆**。
+
+#### (h) 🚨 `AddToGroup_LUA` 的機率參數是 `float`，不是 `double`
+
+```cpp
+void KDropTable::AddToGroup_LUA( int nGroupID, int nItemID, float fProbability )
+                                                          ^^^^^
+```
+
+⇒ Lua 的 `number`（double）傳入時**先降成 float32**，再隱式升回 `double`。
+**重寫時若直接用 double 讀 Lua 值，累加結果會與原版有微小差異**（這正是 (g) 的誤差來源之一）。
+
+#### (i) 新發現：有**兩條**抽取路徑共用同一個 PRNG
+
+| 行 | 函式 | 容器 | 消耗 `generator`？ |
+|---|---|---|---|
+| `:124` | `Decision()` | `std::map` | ✅ |
+| `:371` | `DuplicateDecision()` | `std::multimap` | ✅（**同一個 `static generator`**） |
+
+⇒ 兩者共用 `Lottery.cpp:119` 的 `generator` ⇒ 一次 `DuplicateDecision()` 會推進
+`Decision()` 的序列。**拆成兩個 PRNG 會讓掉落序列整體偏移。**
+
+#### (j) 新發現：repo 內有三個**不同的** PRNG，不可混用
+
+| 隨機源 | 位置 | 用途 |
+|---|---|---|
+| `boost::minstd_rand` | `Common/Lottery.cpp:119` | 掉落／強化／附魔／箱子 |
+| `boost::mt19937` | `Common/KncUidType.cpp:22-23`、`ChannelAccountDBThread.cpp:237/446` | UID／帳號 |
+| `CKTDXRandomNumbers`（32,000 表） | 客戶端 | 命中／爆擊 |
+
+舊文只提「不要用 32,000 表」，**沒提 `mt19937`**。誤用 `mt19937` 取代 `minstd_rand`
+會讓**掉落序列完全不同**（統計分佈看起來仍均勻，所以測不出來）。
+
+#### (k) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `minstd_rand` 已知序列（`seed(1)` → 16807/282475249/1622650073） | ✅ 常數正確 |
+| 群組大小分佈合計 ↔ 總筆數 | `308+74+2+13+8+5+59+3+1+21+1+1+1+1+1+1+1+1+1+1+1+1+1+1 = 508` 組 ✅、項目合計 2,523 ✅ |
+| TW 版 1,594 筆 ↔ 頂層 2,523 筆 | 差 929，與「TW 較舊」一致 ✅ |
+| `AddCaseIntegerCast` 模擬 ↔ 實際資料 | 被拒 **0** 筆（`static_cast<int>` 容許到 100.999）✅ |
+| `CnSimLayer` 7 行 `RegScriptName` ↔ 5 個旗標皆已定義 | ✅ 7 個載入、2 個被 `//` 關掉 |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -963,7 +1121,7 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 64 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 69 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1031,6 +1189,11 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 | 62 | `05` §8.3 | `def1–def12` 各 2,501、`def13` 536 | **def1 2,501、def2–12 各 2,500、def13 535** | `grep -c` 逐檔 | 合計 30,536 正確 |
 | 63 | `05` §8.2 / `04` §6.1 | `data/general.ess` 30,585 當可驗證值 | **該檔不在 repo**（`find` 只有 1 個 `.ess`） | `find . -iname "*.ess"` | 應降為 **C 級** |
 | 64 | `05` §8.2 | TS 片段有 UTF-8 分支 + `filter(no-op)` | 原始碼**只有 UTF-16LE**；且缺「索引不符丟棄」行為 | 讀 `LoadStringTable` | 已改為忠實版 |
+| 65 | `05` §9.2 | 「每個群組總和恰好 100.0，無一例外」 | 浮點誤差真實存在：**99.99999999999986 … 100.00000000000024** | `double` 累加全 508 組 | 正好解釋 `AddCase` 的 100.000001 容差 |
+| 66 | `05` §9.1 | 註冊 **6 個** Lua | **實為 7 個**（漏 `NpcExpTable.lua`、`PaymentItemTable.lua`） | `grep RegScriptName` + 行號 | |
+| 67 | `05` §9.1 | `FieldBonusDrop.lua` 屬 `KDropTable` | **不屬**；由 `CXSLBattleFieldManager`（`CnSimLayer.cpp:481`）載入 | 同上 | 混淆兩個載入者 |
+| 68 | `05` §9.3 | 移植版分母 `2147483646` | 應為 **`2147483645`**（`max−min`） | boost 值域 `[1, M-1]` | 邊界判定會翻轉 |
+| 69 | `05` §9 | 未提 `DropTable.lua` 有 6 份國別版 | **6 份**；**TW 只有 1,594 筆/489 組**（頂層 2,523/508） | `find` + 全量解析 | 可能導致國別資料錯置 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 

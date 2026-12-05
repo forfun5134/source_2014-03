@@ -821,7 +821,8 @@ test('data042.kom header', async () => {
 | `STR_ID_*` 名稱數 | 30,536（+`STR_ID_EMPTY=-1`） | `04_assets.md` |
 | 伺服器 Lua 註冊 | 100 個（64 在 `ServerResource/`、36 從 KOM 載入） | `05_gamedata.md` |
 | `StatTable` 筆數 | 4,198 | `05_gamedata.md` |
-| `DropTable` 群組 | 508（2,523 筆，舊 `DropTable2.xls`）→ 已被 `DropTable3.xlsm` 取代 | `05_gamedata.md` §10.2 |
+| `DropTable.lua` 群組 | 頂層 **508 組 / 2,523 筆**；**TW 版只有 489 組 / 1,594 筆**（6 份國別版本） | `05_gamedata.md` §9.1 |
+| 掉落註冊的 Lua | **7 個**（`KDropTable::RegScriptName`）；`BattleFieldNpcDropTable`／`BattleFieldStaticDropTable` 兩行**被註解掉**，旗標開著也不載入 | `05_gamedata.md` §9.1 |
 | `Item` 表列數 | **14,928**（`ItemTemplet.xlsm`；`xlsx` 13,930、`xls` 3,984 皆為舊版） | `05_gamedata.md` §10.2 |
 | `DropGroup` 筆數 | **27,704**（`DropTable3.xlsm`；`DropTable2.xls` 只有 5,306） | `05_gamedata.md` §10.2 |
 | `SkillTable` 列數 | 1,412（= **141 技能 × 10 級**，非 1,412 個技能） | `05_gamedata.md` §5.3.1 |

@@ -1129,17 +1129,63 @@ wstmReplaceSymbol << L"@" << ( i + 1 );   // 第 i 個型別字元 → @(i+1)
 
 ### 9.1 檔案群與載入者
 
-掉落**不是一個檔**，而是 `KDropTable`（`CenterServer/KDropTable.cpp`）在
-`CnSimLayer.cpp:272-296` 註冊的 6 個 Lua：
+> 🚨 **`DropTable.lua` 有 6 份，本節用的是「頂層」那份（輪次 46 新發現）**
+>
+> `find . -name "DropTable.lua"` 實測 **6 份**：
+>
+> | 檔案 | 行數 | `AddToGroup` | 群組數 |
+> |---|---|---|---|
+> | `ServerResource/DropTable.lua`（**頂層，本節用的**） | **34,123** | **2,523** | **508** |
+> | `ServerResource/CN/DropTable.lua` | 31,445 | 1,625 | 496 |
+> | `ServerResource/US/DropTable.lua` | 31,377 | 1,623 | 495 |
+> | `ServerResource/EU/DropTable.lua` | 31,336 | 1,582 | 487 |
+> | `ServerResource/JP/DropTable.lua` | 30,004 | 1,592 | 488 |
+> | **`ServerResource/TW/DropTable.lua`（目標國別）** | **30,061** | **1,594** | **489** |
+>
+> ⇒ **本節 §9.2 的「2,523 筆 / 508 群組」是頂層版，不是 TW。**
+> TW 版只有 **1,594 筆 / 489 群組**（少 929 筆、19 個群組）。
+>
+> **重寫時必須確認載入哪一份。** 舊文完全沒提有國別子目錄，
+> 讀者會以為「掉落表就那一份」。**這是本節最可能導致資料錯置的地方。**
 
-| 檔 | 行數 | 註冊函式 | 主要 lua 呼叫 |
-|---|---|---|---|
-| `DropTable.lua` | 34,123 | `AddToGroup` | `DropTable:AddToGroup(groupID, itemID, prob)` |
-| `DropData.lua` | 199 | `AddMonsterDropInfo` | `DropTable:SetNotifyDropItem` / `AddNotifyDropItemInfo` |
-| `StaticDropTable.lua` | 1,196 | `AddStaticDropInfo` | `DropTable:AddStaticDropInfo{ DungeonID=…, DropItemList={{item,prop},…} }` |
-| `PvPDropTable.lua` | 73 | `AddPVPDropItem` | `PVP_FAILRATE = { PF_WINTEAM=0, … }` + 群組 |
-| `HenirSpecialNpcDrop.lua` | 30 | `AddHenirSpecialNpcDropInfo` | `(NPC_UNIT_ID["NUI_…"], itemID, count)` |
-| `FieldBonusDrop.lua` | 432 | （戰場，`CenterServer` 專用） | `g_pBattleFieldManager:BattleFieldMiddleBossDropInfo{…}` |
+掉落**不是一個檔**，而是 `KDropTable`（`CenterServer/KDropTable.cpp`）在
+`CnSimLayer.cpp:272-296` 註冊的一組 Lua。**逐字實測：`RegScriptName` 共 7 個生效**：
+
+| # | 檔 | `RegScriptName` 行 | 生效條件（實測皆已定義） | 註冊函式 |
+|---|---|---|---|---|
+| 1 | `DropTable.lua` | :272 | 無條件 | `AddToGroup` |
+| 2 | `PvPDropTable.lua` | :274 | `#ifdef DUNGEON_ITEM` ✅ | `AddPVPDropItem` |
+| 3 | `StaticDropTable.lua` | :276 | 無條件 | `AddStaticDropInfo` |
+| 4 | `DropData.lua` | :277 | 無條件 | `AddMonsterDropInfo` |
+| 5 | `NpcExpTable.lua` | :280 | `#ifdef DUNGEON_EXP_NEW` ✅ | （經驗表，非掉落） |
+| 6 | `PaymentItemTable.lua` | :285 | `#ifdef SERV_DUNGEON_CLEAR_PAYMENT_ITEM` ✅ | （通關獎勵道具） |
+| 7 | `HenirSpecialNpcDrop.lua` | :290 | `#ifdef SERV_NEW_HENIR_TEST` ✅ | `AddHenirSpecialNpcDropInfo` |
+
+> ⚠️ **更正（輪次 46）：舊表寫「6 個」且清單有兩個錯**
+>
+> 1. **`FieldBonusDrop.lua` 不在 `CnSimLayer.cpp` 的註冊清單裡** ——
+>    它是 `CXSLBattleFieldManager::RegScriptName`（`CnSimLayer.cpp:481`）的，不經 `KDropTable`。
+>    舊文把它與 `KDropTable` 的 6 個並列，是**混淆了兩個不同的載入者**。
+> 2. **漏了 `NpcExpTable.lua` 與 `PaymentItemTable.lua`**（兩者確實經 `KDropTable::RegScriptName`）。
+> 3. `CnSimLayer.cpp:295-296` 的 **`BattleFieldNpcDropTable.lua` /
+>    `BattleFieldStaticDropTable.lua` 兩行是被 `//` 註解掉的** ——
+>    **即使 `SERV_BATTLE_FIELD_SYSTEM` 已定義（✅）它們也不會被載入**。
+>    這是「旗標開著但功能關閉」的典型陷阱：**看 `#ifdef` 會誤判為生效**。
+
+**旗標生效狀態（實測 `ServerDefine.h`，皆為 `#define`）**：
+`DUNGEON_ITEM` ✅、`DUNGEON_EXP_NEW` ✅、`SERV_DUNGEON_CLEAR_PAYMENT_ITEM` ✅、
+`SERV_NEW_HENIR_TEST` ✅、`SERV_BATTLE_FIELD_SYSTEM` ✅（但兩行註解掉）。
+
+**各檔的 lua 呼叫形式**（原始碼內的實際用法）：
+
+| 檔 | 主要 lua 呼叫 |
+|---|---|
+| `DropTable.lua` | `DropTable:AddToGroup(groupID, itemID, prob)` |
+| `DropData.lua` | `DropTable:SetNotifyDropItem` / `AddNotifyDropItemInfo` |
+| `StaticDropTable.lua` | `DropTable:AddStaticDropInfo{ DungeonID=…, DropItemList={{item,prop},…} }` |
+| `PvPDropTable.lua` | `PVP_FAILRATE = { PF_WINTEAM=0, … }` + 群組 |
+| `HenirSpecialNpcDrop.lua` | `(NPC_UNIT_ID["NUI_…"], itemID, count)` |
+| `FieldBonusDrop.lua` | `g_pBattleFieldManager:BattleFieldMiddleBossDropInfo{…}`（**非 `KDropTable`**） |
 
 > ⚠️ **`KDropTable` 只存在於 `CenterServer/`**，`GameServer` 不含掉落表。
 > 掉落判定發生在 **Center 的 `KDungeonRoom` / `KBattleFieldRoom`**（`DungeonRoom.h:46`、
@@ -1148,10 +1194,30 @@ wstmReplaceSymbol << L"@" << ( i + 1 );   // 第 i 個型別字元 → @(i+1)
 
 ### 9.2 `AddToGroup` 的真實語意：**機率，不是權重**
 
-名稱是「weight」很容易誤解。實測 2,523 筆、508 個群組：
+名稱是「weight」很容易誤解。實測（`ServerResource/DropTable.lua` 頂層那份）：
+**2,523 筆 `AddToGroup` 呼叫、508 個群組**：
 
-- **每一個群組的機率總和都恰好 = 100.0**（`min 100.0 / max 100.0`，無一例外）。
-- 群組大小分佈：1 項 × 308 組、2 項 × 74、8 項 × 59、16 項 × 21、4 項 × 13 …
+- **每一個群組的機率總和都在 100.0 附近**，但**不是「恰好 100.0」**——
+  以 `double` 累加，誤差範圍是 **`99.99999999999986` … `100.00000000000024`**。
+  > ⚠️ **更正（輪次 46）**：舊文寫「`min 100.0 / max 100.0`，無一例外」。
+  > 實測**浮點誤差確實存在**（±2.4×10⁻¹³）。
+  > 這不是吹毛求疵 —— 它正好解釋了為什麼 `AddCase`（非 IntegerCast 版）
+  > 的門檻寫成 `> 100.000001` 而不是 `> 100`（見 §9.2.1）。
+- 群組大小分佈（實測 24 種大小，非只有 5 種）：
+
+  | 大小 | 群組數 | | 大小 | 群組數 | | 大小 | 群組數 |
+  |---|---|---|---|---|---|---|
+  | 1 | **308** | | 9 | 3 | | 46 | 1 |
+  | 2 | **74** | | 11 | 1 | | 50 | 1 |
+  | 3 | 2 | | 16 | **21** | | 74 | 1 |
+  | 4 | **13** | | 18 | 1 | | 95 | 1 |
+  | 5 | 8 | | 19 | 1 | | 115 | 1 |
+  | 7 | 5 | | 28 | 1 | | 137 | 1 |
+  | 8 | **59** | | 29 | 1 | | 141 | 1 |
+  | | | | 43 | 1 | | 145 | 1 |
+  | | | | | | | 148 | 1 |
+
+  ⇒ 合計 **508 組 / 2,523 項** ✅
 - 因此 `12.5` 不是「權重 12.5」，而是 **12.5%**。
 
 C++ 實作（`KDropTable.cpp:456`）：
@@ -1169,7 +1235,38 @@ if ( static_cast<int>( m_dTotalProb + dProbability ) > 100 ) return false;  // �
 ```
 
 ⇒ 群組總和必須 ≤ 100；總和 < 100 的部分是「**什麼都沒抽到**」（`Decision()` 回 `CASE_BLANK = -1`）。
-本版資料全部剛好 100，所以掉落率 100% 命中，但**程式碼允許缺口**，移植時必須保留這個行為。
+本版資料全部接近 100，所以掉落率幾近 100% 命中，但**程式碼允許缺口**，移植時必須保留這個行為。
+
+### 9.2.1 ⚠️ `AddCase` 與 `AddCaseIntegerCast` 的門檻**不一樣**（必須分清楚）
+
+`KLottery` 有兩個幾乎一樣的加項函式，只有**溢位檢查**不同：
+
+| 函式 | 門檻（逐字） | 語意 |
+|---|---|---|
+| `AddCase`（`Lottery.cpp:47`） | `if( m_dTotalProb + dProbability > 100.000001 )` | **浮點容差**：允許到 100.000001 |
+| `AddCaseIntegerCast`（`Lottery.cpp:83`） | `if( static_cast<int>(m_dTotalProb + dProbability) > 100 )` | **整數截斷**：`int` 會把小數砍掉 |
+
+**`AddToGroup_LUA` 用的是 `AddCaseIntegerCast`**（`KDropTable.cpp:468`），
+所以掉落群組走的是**整數截斷**那條。
+
+> 📐 **這個差異有實際後果**：`static_cast<int>` 會**先截斷再比**，
+> 所以總和 100.5 會變成 `int(100.5) == 100`，**不會被拒絕**；
+> 只有總和 `>= 101` 才會被拒。
+> 反之 `AddCase` 在總和 100.000002 時就會拒絕。
+>
+> **實測驗證**：把 2,523 筆依 `float` 精度餵進 `AddCaseIntegerCast` 的邏輯
+> （`static_cast<int>(total + prob) > 100`），**被拒絕 0 筆**
+> ⇒ 現有資料沒有一組會觸發拒絕，但**這不代表門檻不存在**。
+
+**另一個容易漏的細節**：`AddToGroup_LUA` 的機率參數型別是 **`float`**，不是 `double`：
+
+```cpp
+void KDropTable::AddToGroup_LUA( int nGroupID, int nItemID, float fProbability )
+                                                          ^^^^^
+```
+
+⇒ Lua 的 `number`（double）傳進來時**先降成 float32**，再隱式升回 `double` 存進 `m_dProb`。
+**重寫時若直接用 double 讀 Lua 值，累加結果會與原版有微小差異。**
 
 ### 9.3 `KLottery::Decision()` 的精確定義（必須逐位元移植）
 
@@ -1201,29 +1298,78 @@ return CASE_BLANK;                                 // -1
    都在**同一條 PRNG 流**上抽取 ⇒ 抽取次數會互相影響。
 
 **Boost `minstd_rand`**：就是 `std::minstd_rand`（線性同餘 `x ← 16807·x mod 2^31−1`）。
-`boost::uniform_real<>(0,100)` 的實作是 `(x - min) / (max - min) * (100 - 0) + 0`，
+`boost::uniform_real<>(0,100)` 的實作是 `(x - min) / (max - min) * (100 - 0) + 0`。
+
+> ⚠️ **關鍵：`min` / `max` 是 `引擎的值域`，不是 `1` 和 `2^31−1`。**
+> `boost::minstd_rand` 的 `min() = 1`、`max() = 2147483646`
+> ⇒ **`max − min = 2147483645`**（不是 2147483646）。
+>
+> 舊版的移植寫 `(this.s - 1) / 2147483646` —— **分母錯了 1**。
+> 誤差量級約 `4.7×10⁻¹⁰`（相對值），單次抽取看不出來，
+> 但在 `dRoulette <= dAccumulate` **恰好相等**的邊界會改變判定結果。
+> **逐位元移植就必須用 2147483645。**
 
 ```ts
-// 逐位元等價的移植
+// 逐位元等價的移植（輪次 46 修正分母）
+const M = 2147483647;   // 2^31 − 1
 class MinstdRand {                       // 對應 boost::minstd_rand
   private s = 42;
-  seed(n: number) { this.s = n % 2147483647 || 1; }
+  seed(n: number) {
+    // boost linear_congruential_engine::seed(x): x % m == 0 ? 1 : x % m
+    const r = ((n % M) + M) % M;         // 先取正餘數（原版 C++ 走 int，負數極少見）
+    this.s = r === 0 ? 1 : r;
+  }
+  nextRaw(): number {                    // 回傳 [1, 2147483646]
+    this.s = (this.s * 16807) % M;       // 乘積上界 3.6e13 < 2^53 ⇒ 安全
+    return this.s;
+  }
   next(): number {                       // 回傳 [0,1)
-    this.s = (this.s * 16807) % 2147483647;
-    return (this.s - 1) / 2147483646;
+    return (this.nextRaw() - 1) / (2147483646 - 1);   // ★ 分母 2147483645
   }
 }
 const rng = new MinstdRand();
 function decision(cases: Map<number, number>): number {   // caseID -> prob
-  const r = rng.next() * 100;
+  const r = rng.next() * 100;            // uniform_real<>(0,100)
   let acc = 0;
   for (const id of [...cases.keys()].sort((a, b) => a - b)) {
     acc += cases.get(id)!;
-    if (r <= acc) return id;
+    if (r <= acc) return id;             // ★ <=，不是 <
   }
-  return -1;                                              // CASE_BLANK
+  return -1;                             // CASE_BLANK
 }
 ```
+
+**驗證 LCG 常數正確**（可獨立複驗，不需要 boost）：`seed(1)` 前 3 個 raw 值應為
+**`16807`、`282475249`、`1622650073`** —— 這是 `minstd_rand` 的標準序列，
+實測吻合 ✅。`seed(42)` 前 3 個應為 **`705894`、`1126542223`、`1579310009`**。
+
+### 9.3.1 ⚠️ 有**兩條**抽取路徑共用同一個 PRNG 流
+
+`Lottery.cpp` 裡有**兩個**獨立的 `static uni`（各自一個 `uniform_real`），
+但**共用同一個 `static generator`**（`Lottery.cpp:119`）：
+
+| 行 | 函式 | 容器 | 回傳 |
+|---|---|---|---|
+| `:124` | `Decision()` | `std::map`（**升序**，key 唯一） | 單一 `caseID` |
+| `:371` | `DuplicateDecision()` | `std::multimap`（**升序**，key 可重複） | `KDuplicateCaseResult{itemID, param1, param2}` |
+
+⇒ **兩者都消耗同一條 `generator` 流** ⇒ 一次 `DuplicateDecision()` 會推進
+`Decision()` 的序列。重寫時若把它們拆成兩個獨立 PRNG，**掉落序列會整體偏移**。
+
+`DuplicateDecision` 用 `multimap` 是為了「同一個 itemID 可以有多筆不同
+`(iPeriod, iQuantity)` 條件的記錄」—— 它的 `<=` 累加邏輯與 `Decision` 相同。
+
+### 9.3.2 隨機源必須區分清楚（三個不同的 PRNG 在本 repo 併存）
+
+| 隨機源 | 位置 | 用途 | 演算法 |
+|---|---|---|---|
+| `boost::minstd_rand` | `Common/Lottery.cpp:119` | **掉落 / 強化 / 附魔 / 箱子**（`KLottery`） | LCG `16807·x mod 2^31−1` |
+| `boost::mt19937` | `Common/KncUidType.cpp:22-23`、`ChannelServer/ChannelAccountDBThread.cpp:237/446` | **UID 產生 / 帳號相關** | Mersenne Twister |
+| `CKTDXRandomNumbers`（32,000 表） | 客戶端 | 命中/爆擊 | 預先填充的表 |
+
+⇒ **三者互不相干。** 舊文提「不要用 `CKTDXRandomNumbers` 的 32,000 表」是對的，
+但**沒提 `mt19937` 這條** —— 若誤用 `mt19937` 取代 `minstd_rand`，
+掉落分佈的**序列**會完全不同（雖然統計分佈看起來都均勻）。
 
 ⚠️ **不要用 `Math.random()`**，也不要換成 `CKTDXRandomNumbers` 的 32,000 表
 （那是**客戶端**的命中/爆擊表，見 `09_webgpu_client.md` §8；伺服器端的樂透走 boost 這條）。
