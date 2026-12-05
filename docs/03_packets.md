@@ -800,7 +800,7 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 | EventID 槽位 | **3,384**（3 哨兵 + 2 別名；真實訊息 ID 3,381） | 3,384 個常數，須凍結 |
 | 其中「幽靈包」（有 ID 無 struct） | **245** | 保留空槽 + 標記「已知無效」 |
 | 序列化 schema 總量 | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`；見 §8.1.5） | 1,947 個 schema |
-| `typedef` 別名訊息 | **415**（指向 191 種型別，`KPacketOK` 佔 142） | 共用 schema + 別名表 |
+| `typedef` 別名訊息 | **417**（指向 192 種型別，`KPacketOK` 佔 142） | 共用 schema + 別名表 |
 | `DECL_DATA` 純巢狀結構 | **286** | 共用 schema |
 | `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（≈ 4,806 個 Put/Get 函式） | 由 schema 自動產生 |
 | Stored procedure 呼叫點 | 1,194 | 對應 repository 方法 |
@@ -816,7 +816,7 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 2. 展開三個 `EventID_*.h` → 得到 3,384 筆 `(name, id, 來源行號)`
 3. 展開六個 `*Packet*.h` → 得到 `(struct, 欄位, 來源行號, guard 狀態)`
 4. 對撞 `.cpp` 的 `SERIALIZE_DEFINE_PUT` → 驗證「每支 `PutInto` 都吃的到對的 struct」
-5. **人工複核**：17 組分歧 + 245 個幽靈 + 415 個 `typedef`
+5. **人工複核**：17 組分歧 + 245 個幽靈 + 417 個 `typedef`
 
 ⇒ **第 2 步與第 3 步務必輸出「來源行號」**，這樣 upstream 改一行就能 diff 出位移。
 
@@ -1800,7 +1800,7 @@ R17 口徑（分派點為準）   2,872 − 220 = 2,652
 真正有完整歷史、打開就能用的，只有 `ServerDefine_Global.h` 那 37 條所涵蓋的部分。
 其餘需要先確認「這個功能在韓國版是否存在」，那已經超出原始碼能回答的範圍。
 
-### 8.2 `typedef` 造成的「隱形結構」—— 415 個
+### 8.2 `typedef` 造成的「隱形結構」—— 417 個
 
 ```cpp
 typedef KPacketOK KEGS_CHECK_CHANNEL_CHANGE_ACK;   // 最常見
@@ -1877,8 +1877,8 @@ typedef KEGS_LEAVE_ROOM_REQ KEGS_LEAVE_WEDDING_HALL_REQ;  // 完整的離房封�
 
 ⇒ **`KPacketOK` 一個型別就吃掉 142 個訊息（佔客戶端 1,301 個的 10.9%）。**
 新實作可以用「無 body 的 ACK」單一型別還原，但要保留 EventID 對應。
-⇒ **正確的訊息型別總數 ≈ 1,947（schema）+ 415（`typedef`）= 2,362 個名稱，
-   但本質上只有 1,947 + 191 ≈ 2,138 種不同佈局。（§8.1.5 修正）**
+⇒ **正確的訊息型別總數 ≈ 1,947（schema）+ 417（`typedef`）= 2,364 個名稱，
+   但本質上只有 1,947 + 192 ≈ 2,139 種不同佈局。（§8.1.5 修正／輪次 27 更正為 417/192）**
 
 ### 8.3 註解掉的訊息仍在 EventID 中佔位 —— 但機制和你想的不一樣
 
@@ -1953,9 +1953,9 @@ break
 |---|---|---|
 | 協定上有幾個訊息 ID？ | **3,381**（槽位 3,384） | §1.2.2（preprocessor 展開） |
 | 有幾個**序列化 schema**？ | **1,947** | §8.1.5（1,688 + 259） |
-| 有幾個**具名訊息型別**？ | **2,362** | 1,947 + 415 個 `typedef`（§8.2，§8.1.5 修正） |
+| 有幾個**具名訊息型別**？ | **2,364**（相異名 **2,357**） | 1,947 + 417 個 `typedef` 宣告（相異名 410，§8.2） |
 | 有幾份**序列化實作**要搬？ | **2,403** | `KncWX2Server/` 的 `SERIALIZE_DEFINE_PUT`（活） |
-| 有幾種**不同佈局**？ | **≈ 2,138** | 1,947 + 191 種 `typedef` 目標（§8.1.5 修正） |
+| 有幾種**不同佈局**？ | **≈ 2,139** | 1,947 + 192 種 `typedef` 目標（§8.1.5 修正） |
 
 #### 8.4.1 `DECL_PACKET` 的展開只有「宣告」
 

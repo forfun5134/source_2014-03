@@ -29,7 +29,7 @@ X2/                 exe 入口（WinMain、D3D 初始化、視窗）
 | `X2GameUnit.h` | 4,600 | 單位基底 |
 | `X2GUNPC.h` | 4,482 | 怪物 |
 | `X2GUUser.h` | 4,216 | 玩家 |
-| `X2UnitManager.h` | 2,912 | 單位樣板索引（1,869 個 `NUI_*`） |
+| `X2UnitManager.h` | 2,912 | 單位樣板索引（1,899 個 `NUI_*`） |
 | `X2Main.h` | 2,807 | 總管 |
 | `X2Unit.h` | 2,725 | 單位資料（`UnitData`） |
 | `X2SkillTree.h` | 2,659 | 技能樹 |
@@ -345,7 +345,7 @@ if (g_pX2Game->GetWorld()->GetGravityAndSpeedRate() != 1.f) {
 客戶端：
   Lua 技能資料 (DAMAGE_DATA)  ──►  SetDamageDataFromLUA(表名, fPowerRate)
                                       ▼
-                               DamageData（~50 個欄位）
+                               DamageData（103 個欄位）
                                       ▼
                           CalcHitDodgePercent / 各職業加成
                                       ▼
@@ -938,7 +938,7 @@ if( vecSkillAbility.empty() != false && vecSkillAbility.size() != SkillTemplet::
 |---|---|---|
 | `SKILL_ID` 編號 | 兩套並存（NEW 生效） | **只保留一套**，且記錄舊→新映射 |
 | Excel `ID` 欄 | 用舊編號（對 NEW 0%） | 從 `ID_ENUM` 重新產生 |
-| 技能 → Lua 表名 | 37% 符合命名規則 | **明確對照表**（1,964 筆） |
+| 技能 → Lua 表名 | 37% 符合命名規則 | **明確對照表**（2,044 筆） |
 | Lua 表缺失 | 靜默、（正式版無 log） | **啟動時驗證**，缺表即報錯 |
 | `stateID` 索引 | Lua 端 `+1` | 明確定義 `0-based` vs `1-based` 邊界 |
 | 技能等級上限 | `SLV_MAX_LEVEL=30` vs Excel 10 列 | 統一，且**長度不符要報錯** |
