@@ -1759,6 +1759,50 @@ config_gs_INT_SERVICE.lua      # 整合服務版
 *.dsn                          # ODBC 連線字串
 ```
 
+> 🚨 **三個導航陷阱（輪次 48 實測）**
+>
+> **1. `<REGION>` 是 6 個，不是 3 個；而且 `HK` 不是目錄**
+>
+> 五個 server 的 `config/` 下實測各有 **6 個**子目錄：
+> **`CN`、`EU`、`INT`、`JP`、`TW`、`US`**。
+> `find KncWX2Server -type d -name HK` = **0**。
+>
+> ⇒ **`HK` 只是 `TW/` 目錄內的「檔名後綴」**（`config_gs_HK_SERVICE.lua`），
+> 不是國別目錄。舊文把它排在 `config_gs_TW_*.lua` 旁邊，容易誤讀成「同層的另一個地區」。
+> 此外每個 server 的前綴也不同：`config_gs_*`（Game）、`config_cn_*`（Center）、
+> `config_lg_*`（Login）、`config_ch_*`（Channel）、`config_gb_*`（Global）。
+>
+> **2. INI 檔名各 server 不同，只有 GameServer 叫 `config_gs.ini`**
+>
+> | Server | INI 檔名 | `Internal Version` |
+> |---|---|---|
+> | `GameServer` | **`config_gs.ini`** | **`V4.0313.3`**（真實） |
+> | `CenterServer` | `config_cn.ini` | `가나다` ⚠️ |
+> | `LoginServer` | `config_lg.ini` | `가나다` ⚠️ |
+> | `ChannelServer` | `config_ch.ini` | `가나다` ⚠️ |
+> | `GlobalServer` | `config_gb.ini` | `가나다` ⚠️ |
+>
+> ⚠️ **`가나다` 是韓文的「abc」佔位值**（g/n/d 三鍵），**不是版本號**。
+> ⇒ **只有 GameServer 的版本號是真的**；其他 4 個 server 的版本欄位
+> 從未填過。若重寫時拿 `config_cn.ini` 當版本來源，會拿到垃圾值。
+> 五個 server 的 `str_` 都是 **9 條**，且內容相同。
+>
+> **3. `.dsn` 數量依 server 而異（不是「每個 server 都一樣」）**
+>
+> | Server | `.dsn` 數 | 檔案 |
+> |---|---|---|
+> | `GameServer` | **6** | `Account_INTERNAL`、`Billing_INTERNAL`、`Log_SOLES_INTERNAL`、`NXWeb`、`SMS`、`game01_SOLES_INTERNAL` |
+> | `LoginServer` | **5** | `Account_INTERNAL`、**`Game01_SOLES_INTERNAL`（大寫 G）**、`Log_SOLES_INTERNAL`、`NXWeb`、`SMS` |
+> | `CenterServer` | **4** | `Account_INTERNAL`、`Log_SOLES_INTERNAL`、`SMS`、`game01_SOLES_INTERNAL` |
+> | `ChannelServer` | **4** | `Account_INTERNAL`、`Log_SOLES_INTERNAL`、**`ManagerDB`**、`SMS` |
+> | `GlobalServer` | **3** | `Account_INTERNAL`、`Log_SOLES_INTERNAL`、`SMS` |
+>
+> ⚠️ **大小寫不一致**：全 repo 有 `Game01_SOLES_INTERNAL.dsn`（**1 份**，LoginServer）
+> 與 `game01_SOLES_INTERNAL.dsn`（**2 份**，GameServer/CenterServer）。
+> 三者內容**逐字相同**（同 `DATABASE=Game01`、同 `UID`、同 `PWD`、同 `SERVER`）
+> ⇒ 是**純命名不一致**，不是三個不同的資料庫。
+> 底線：**在 Linux 上搬移時大小寫敏感**，這會變成三個不同檔或找不到檔。
+
 ### 12.1 `config_gs.ini`
 
 ```ini
@@ -1771,6 +1815,18 @@ Service Version  = V4.0313.3
 str_00 = ...   # 韓文營運訊息（UTF-8 讀取會亂碼，實為 EUC-KR）
 str_01 = ...
 ```
+
+> ✅ **版本字串與編碼都經實測驗證（輪次 48）**
+>
+> * `[Version]` 三個值都是 **`V4.0313.3`** —— 逐字吻合。
+> * 檔案 **582 B**、無 BOM（前 4 bytes 是 `5b 56 65 72` = `[Ver`）。
+> * **編碼確認是 EUC-KR 系**：`utf-8` 解碼在**位置 117 失敗**；
+>   `cp949` 與 `euc-kr` 都成功 ⇒ 舊文「實為 EUC-KR」**正確**。
+> * `str_NN` 共 **9 條**（`str_00`…`str_08`），不是只有 2 條。
+> * 實際內容是 HackShield / GameGuard 認證失敗、重複登入、PC 房獎勵等**踢人理由**。
+>
+> ⚠️ **但這組版本號只存在於 `GameServer`**：其餘 4 個 server 的 INI
+> 版本欄位是 `가나다` 佔位值（見上方陷阱 2）。
 
 > 這些 `str_NN` 是**伺服器端的韓文營運訊息**（踢人理由、系統公告），
 > 與客戶端的 `.ess` 字串表是兩套獨立系統。
@@ -1791,11 +1847,57 @@ NetLayer:SetCheckSequenceNum( true )
 NetLayer:SetPacketAuthFailLimit( 100 )
 
 SimLayer:SetUseKogOTP ( true )
-SimLayer:SetPublisherBillingConnectType( PBCT_DB )
-SimLayer:SetCheckCouponByPublisher( false )
+SimLayer:SetPublisherBillingConnectType( PBCT_UNUSUAL )   -- ← 見下方更正
+SimLayer:SetCheckCouponByPublisher( true )               -- ← 見下方更正
 ```
 
-⇒ 伺服器啟動流程：**INI → 對應的 Lua → `DBLayer.Init` → `KSimLayer` → `Authenticate(10000)` → `NetLayer::Init` → `SetTagVersion()`**。
+> 🚨 **更正（輪次 48）：`PBCT_*` 與 `SetCheckCouponByPublisher` 的值
+> **每個 config 檔都不同**，舊文把兩個檔的值混成了一個
+>
+> 舊文寫 `SetPublisherBillingConnectType( PBCT_DB )` + `SetCheckCouponByPublisher( false )`。
+> 實測 **5 個 config 檔各自不同**：
+>
+> | 檔案 | `SetUseVersion` | `SetPublisherBillingConnectType` | `SetCheckCouponByPublisher` | `SetVersionFlag` |
+> |---|---|---|---|---|
+> | `config_gs_TW_SERVICE.lua` | `VE_SERVICE` | **`PBCT_UNUSUAL`** | **`true`** | `VF_SERVICE` |
+> | `config_gs_TW_OPEN_TEST.lua` | `VE_OPEN_TEST` | `PBCT_UNUSUAL` | `false` | `VF_OPEN_TEST` |
+> | `config_gs_TW_INTERNAL.lua` | `VE_INTERNAL` | `PBCT_NORMAL` | `false` | `VF_INTERNAL` |
+> | `config_gs_HK_SERVICE.lua` | `VE_SERVICE` | **`PBCT_DB`** | **`false`** | `VF_SERVICE` |
+> | `config_gs_INT_SERVICE.lua` | `VE_SERVICE` | `PBCT_NORMAL` | `false` | `VF_SERVICE` |
+>
+> ⇒ 舊文的 `PBCT_DB` / `false` 是 **`HK_SERVICE`** 那組的值，
+> 但同一個範例區塊的 `SetMailingList` / `TRWorkerThreadCount(6)` /
+> `SetPacketAuthFailLimit(100)` 是從 **`TW_SERVICE`** 抄的 ⇒ **兩個檔混用**。
+>
+> **`TW_SERVICE`（目標組態）真正的值是 `PBCT_UNUSUAL` + `true`。**
+> 這兩個值直接影響計費與優惠券驗證路徑，**不能猜**。
+>
+> 📐 **`PBCT_*` 的四個值**（同檔註解，實測）：
+> `PBCT_NONE = 0`、`PBCT_NORMAL = 1`（TCP/SOAP）、`PBCT_DB = 2`（走 DB Manager）、
+> `PBCT_UNUSUAL = 3`（混合／特例）。
+> `VF_*`：`VF_INTERNAL`（內部）、`VF_OPEN_TEST`（公開測試）、`VF_SERVICE`（服務）。
+
+⇒ 伺服器啟動流程（**實測 `BaseServer.cpp:389-405`，逐字**）：
+
+```
+SiKDBLayer()->Init()
+KSimLayer::GetKObj()->Init()
+KSimLayer::GetKObj()->Begin()                 ← 舊文漏了這一步
+Authenticate( 10000 )                         ← _JIF 巨集，失敗即 return false
+KNetLayer::GetKObj()->Init()
+SetTagVersion()                               ← 「실행 파일 생성 시각 얻기」
+```
+
+> ⚠️ **更正（輪次 48）**：舊文寫「`DBLayer.Init` → `KSimLayer` → `Authenticate(10000)`
+> → `NetLayer::Init` → `SetTagVersion()`」—— 骨架正確，但**漏了 `Begin()`**。
+>
+> `KSimLayer` 是 **`Init()` 與 `Begin()` 兩段式**：
+> `Init()` 建構、`Begin()` 才真正啟動（中間還夾了
+> `TickDumpReset()`，僅在 `SERV_SIMLAYER_TICK_PERFORMANCE_DB_LOG` 時）。
+> ⇒ 重寫時若只移植 `Init()` 而漏 `Begin()`，模擬層不會開始跑。
+>
+> `Authenticate( 10000 )` 的 `10000` 是**等價於 10 秒的單位值**（毫秒），
+> 且用 `_JIF(...)` 包住 ⇒ **認證失敗直接 `return false`，不會繼續啟動**。
 
 `TRWorkerThreadCount(6)` 是 IOCP 工作執行緒數（舊架構）；新架構無此概念。
 
@@ -1826,16 +1928,89 @@ PWD=x2akstp!@#$
 Elsword 職業（classID = 1）Lv.32 的五圍是 `{673, 554, 149, 124, HP 63562.5}`。
 C++ 中**沒有任何公式**產生這些值；它是企劃填的（或用 Excel 公式算好再匯出）。
 
+> ✅ **逐字驗證（輪次 48）**：`StatTable.lua:100` 的原文一字不差：
+>
+> ```lua
+> StatTable:SetUnitStat( 1, 32, { AtkPhysic = 673, AtkMagic = 554, DefPhysic = 149, DefMagic = 124, HP = 63562.5 } )
+> ```
+>
+> 欄位名是 **`AtkPhysic` / `AtkMagic` / `DefPhysic` / `DefMagic` / `HP`**（`Physic` 不是 `Physical`）。
+> 檔案 **491,096 B**、UTF-8 有 BOM。
+>
+> **`ReserveMemory` 的真實語意（`KStatTable.cpp:105-121` 逐字）**：每個職業先宣告
+>
+> ```lua
+> StatTable:ReserveMemory( 1, 80 )   -- 엘소드 노전직 (소드맨)
+> ```
+>
+> 簽章是 **`ReserveMemory( int nUnitClass, u_char ucMaxLevel )`**，實作是：
+>
+> ```cpp
+> mit->second.resize( ucMaxLevel + 1 );   // 0번 인덱스를 쓰지 않으므로, 한칸 더 많이 잡아줘야 한다.
+> ```
+>
+> ⇒ **第二個參數是「該職業的最高等級」，不是單純的容量提示。**
+> 它決定 `std::vector<KUnitStatInfo>` 的**大小**（`ucMaxLevel + 1`，0 號索引刻意不用）。
+>
+> ⚠️ **重寫時的關鍵約束**：
+> * **`ucMaxLevel` 是 `u_char`** ⇒ 上限 **255**。若某職業的等級上限超過 255 會靜默截斷。
+> * 只有**第一次** `ReserveMemory` 會 `resize`；之後同職業的呼叫**不會重新調整大小**
+>   （`if (mit == m_mapStat.end())` 才進去做）。⇒ **呼叫順序會影響最終容量**。
+> * 若 `SetUnitStat` 寫入超過 `ucMaxLevel` 的等級，會**超出 vector 範圍**。
+>   ⇒ 這也是為什麼 8 個基礎職業都填 `80`（當時等級上限就是 80）。
+
 ### 13.2 技能傷害倍率是「每級一個值」
 
 `SkillTemplet::m_vecPowerRate` 是 `vector<float>`，每個等級一個倍率。
 `CX2DamageManager::SetDamageDataFromLUA(..., fPowerRate)` 把技能 Lua 的基礎傷害乘上這個倍率。
 ⇒ 平衡性調整 = 改 Lua，不改程式。
 
+> ✅ **驗證（輪次 48）**：`X2Lib/X2SkillTree.h:2044` 確為 `vector<float> m_vecPowerRate;`，
+> 且 `X2DamageEffect.cpp:1445` 的呼叫確實帶 `m_fPowerRate`。
+>
+> ⚠️ **兩個必須還原的細節（舊文沒提）**：
+>
+> ```cpp
+> const float GetSkillPowerRateValue( int iLevel ) const
+> {
+>     const int iIndex = iLevel - 1;            // ★ 等級從 1 起，索引從 0 起
+>     if ( 0 <= iIndex && static_cast<int>( m_vecPowerRate.size() ) > iIndex )
+>         return m_vecPowerRate[iIndex];
+>     return 0.f;                               // ★ 越界回傳 0，不是 1.0
+> }
+> ```
+>
+> 1. **索引是 `iLevel - 1`**，不是 `iLevel` ⇒ 向量第 0 格對應 **Lv.1**。
+>    （這與 `ReserveMemory` 的「0 號索引不用」是**不同的表**，不要混淆。）
+> 2. **越界回傳 `0.f`** ⇒ **技能傷害倍率變成 0，等於打不出傷害**。
+>    若重寫時把越界行為改成「回傳 1.0（無倍率）」或「拋錯」，
+>    遇到資料缺級時的行為會完全不同（原版是**靜默打出 0 傷**）。
+
 ### 13.3 附魔的「三段」是硬編碼在 Excel 的欄位名裡
 
 `AttribEnchantItem` 有 `First/Second/ThirdDamagePercent` 三欄固定的欄位，
 而不是「陣列長度可變」。⇒ 系統設計上**最多三段**，不可擴充（除非改 schema）。
+
+> ✅ **驗證（輪次 48）**：`X2Lib/X2EnchantItem.cpp:117-122` 確實是三個獨立成員
+> （`m_FirstDamagePercent` / `m_SecondDamagePercent` / `m_ThirdDamagePercent`），
+> 不是 `m_vecDamagePercent[3]` ⇒ **「不可擴充」的判斷正確**。
+>
+> ⚠️ **但要澄清一件事**：`X2EnchantItem.cpp:1054-1066` 那三行
+> `fFinalDamage = fOrgDamage * ... / 100.0f` 是**工具提示文字生成**，
+> **不是傷害計算**。而且它們被 `#ifdef FIX_TOOLTIP` 切成**兩個版本**：
+>
+> | `FIX_TOOLTIP` | `STR_ID_157` 的型別串 | 參數順序 | 生效？ |
+> |---|---|---|---|
+> | **已定義** | `"if"` | `(m_Time, fFinalDamage)` | ✅ **生效**（`Always.h:2621`） |
+> | 未定義 | `"fi"` | `(fFinalDamage, m_Time)` | ❌ 死分支 |
+>
+> ⇒ **同一句提示文字，兩個版本把「時間」與「傷害」的順序對調了。**
+> 重寫時若只挑一版移植，會出現「顯示成 `10 秒造成 350%`」vs
+> 「顯示成 `350 秒造成 10%`」的差異。
+>
+> 📐 這裡也**交叉驗證了 §8.4 的 `@n` 格式系統**：`GET_REPLACED_STRING((STR_ID_157, "if", …))`
+> 正是「型別串 + 可變參數」的用法，`"if"` = 第 1 個 `@1` 是 int、第 2 個 `@2` 是 float。
+> ⇒ **§8.4 的格式字元表在真實程式碼裡確實這樣用**，不是文件推測。
 
 ---
 

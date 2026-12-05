@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 47。
+> 最後更新：輪次 48。
 
 ---
 
@@ -1071,6 +1071,129 @@ socketOptionColumnName = "C" & str2(j)   ' → CO1 … CW1（SOCKET_OPTION 的 9
 | `ScriptData` 30 檔以 `ls \| sed 's/.*\.//'` 分組 | ✅ 12+3+6+7+1+1 = 30 |
 | `.xls` 與 `.xlsm` 的 `SpecialAbility` 孤兒 ID | **兩版都沒有 30xxx** ✅ 一致（不是版本問題） |
 
+### 3.1n `05` §12/§13 的輪次 48 覆核 —— config 目錄結構與三個資料驅動例
+
+§13 的三個「資料驅動」例證**全部逐字吻合**；§12 的**值混用了兩個 config 檔**，
+且目錄結構有三個導航陷阱。
+
+#### (a) 完全正確（§13）
+
+| 斷言 | 實測 | 判定 |
+|---|---|---|
+| `StatTable.lua` classID=1 / Lv.32 五圍 `{673, 554, 149, 124, 63562.5}` | `StatTable.lua:100` **一字不差** | ✅ |
+| `SkillTemplet::m_vecPowerRate` 是 `vector<float>` | `X2SkillTree.h:2044` | ✅ |
+| `SetDamageDataFromLUA(..., fPowerRate)` | `X2DamageEffect.cpp:1445` | ✅ |
+| 附魔三段是**固定成員**非陣列 | `X2EnchantItem.cpp:117-122` 三個獨立成員 | ✅ |
+
+#### (b) ✅ 也正確：`config_gs.ini` 的內容與編碼
+
+* `[Version]` 三個值都是 **`V4.0313.3`** —— 逐字吻合。
+* **編碼確實是 EUC-KR 系**：`utf-8` 解碼在**位置 117 失敗**，`cp949` / `euc-kr` 成功。
+* `str_NN` 共 **9 條**（舊文只示範 2 條）。
+* `.dsn` 內容逐字吻合（`DRIVER=SQL Server`、`Network=DBMSSOCN`、
+  `SERVER=192.168.199.137,7752`、**明文 `PWD`**）。
+
+#### (c) 🚨 §12.2 的範例值混用了兩個 config 檔
+
+舊文範例寫 `SetPublisherBillingConnectType( PBCT_DB )` + `SetCheckCouponByPublisher( false )`。
+實測 **5 個 config 檔各自不同**：
+
+| 檔案 | `SetUseVersion` | `BillingConnectType` | `CheckCoupon` | `VersionFlag` |
+|---|---|---|---|---|
+| `config_gs_TW_SERVICE.lua` | `VE_SERVICE` | **`PBCT_UNUSUAL`** | **`true`** | `VF_SERVICE` |
+| `config_gs_TW_OPEN_TEST.lua` | `VE_OPEN_TEST` | `PBCT_UNUSUAL` | `false` | `VF_OPEN_TEST` |
+| `config_gs_TW_INTERNAL.lua` | `VE_INTERNAL` | `PBCT_NORMAL` | `false` | `VF_INTERNAL` |
+| `config_gs_HK_SERVICE.lua` | `VE_SERVICE` | **`PBCT_DB`** | **`false`** | `VF_SERVICE` |
+| `config_gs_INT_SERVICE.lua` | `VE_SERVICE` | `PBCT_NORMAL` | `false` | `VF_SERVICE` |
+
+⇒ 舊文的 `PBCT_DB`/`false` 來自 **`HK_SERVICE`**，但同一區塊的
+`SetMailingList`/`TRWorkerThreadCount(6)`/`SetPacketAuthFailLimit(100)` 來自 **`TW_SERVICE`**
+⇒ **兩個檔混用**。`TW_SERVICE`（目標）真正的值是 **`PBCT_UNUSUAL` + `true`**。
+
+#### (d) 🚨 只有 `GameServer` 的版本號是真的，其餘 4 個是 `가나다` 佔位值
+
+| Server | INI 檔名 | `Internal Version` |
+|---|---|---|
+| `GameServer` | `config_gs.ini` | **`V4.0313.3`** |
+| `CenterServer` | `config_cn.ini` | `가나다` |
+| `LoginServer` | `config_lg.ini` | `가나다` |
+| `ChannelServer` | `config_ch.ini` | `가나다` |
+| `GlobalServer` | `config_gb.ini` | `가나다` |
+
+⇒ **`가나다` 是韓文的「abc」佔位值**（g/n/d 三鍵），不是版本號。
+舊文只提 `config_gs.ini`，讀者不會知道**四個 server 的版本欄位從未填過**。
+
+#### (e) 🚨 三個目錄結構陷阱
+
+1. **`<REGION>` 有 6 個**（`CN`/`EU`/`INT`/`JP`/`TW`/`US`），
+   且 **`HK` 不是目錄**（`find -type d -name HK` = **0**）——
+   它只是 `TW/` 內的**檔名後綴** `config_gs_HK_SERVICE.lua`。
+2. **INI 檔名前綴各 server 不同**：`config_gs`（Game）/`config_cn`（Center）/
+   `config_lg`（Login）/`config_ch`（Channel）/`config_gb`（Global）。
+3. **`.dsn` 數量依 server 而異**（6/5/4/4/3），且 **`Game01_SOLES_INTERNAL.dsn`
+   （大寫 G，1 份）與 `game01_SOLES_INTERNAL.dsn`（小寫 g，2 份）並存** ——
+   三者內容**逐字相同**，是純命名不一致。**在 Linux 上大小寫敏感會變成不同檔。**
+
+#### (f) 🚨 啟動流程漏了 `Begin()`
+
+舊文：`DBLayer.Init → KSimLayer → Authenticate(10000) → NetLayer::Init → SetTagVersion()`。
+
+實測 `BaseServer.cpp:389-405`：
+
+```
+SiKDBLayer()->Init()
+KSimLayer::GetKObj()->Init()
+KSimLayer::GetKObj()->Begin()        ← 漏了
+Authenticate( 10000 )
+KNetLayer::GetKObj()->Init()
+SetTagVersion()
+```
+
+⇒ `KSimLayer` 是 **`Init()` + `Begin()` 兩段式**。只移植 `Init()` 不會啟動模擬層。
+`Authenticate(10000)` 被 `_JIF(...)` 包住 ⇒ **失敗即 `return false`，不繼續啟動**。
+
+#### (g) 新發現：`GetSkillPowerRateValue` 越界回傳 `0.f`（不是 1.0）
+
+```cpp
+const int iIndex = iLevel - 1;   // 等級從 1 起
+if ( 0 <= iIndex && (int)m_vecPowerRate.size() > iIndex ) return m_vecPowerRate[iIndex];
+return 0.f;                      // ★ 越界 ⇒ 傷害倍率 0
+```
+
+⇒ 資料缺級時**靜默打出 0 傷**。若重寫改成「回傳 1.0」或「拋錯」，行為不同。
+
+#### (h) 新發現：`ReserveMemory` 的第二參數是「等級上限」，會 `resize`
+
+`KStatTable::ReserveMemory( int nUnitClass, u_char ucMaxLevel )` →
+`mit->second.resize( ucMaxLevel + 1 )`（0 號索引刻意不用）。
+
+* 是 **`u_char`** ⇒ 上限 **255**。
+* **只有第一次呼叫才 resize**（`if (mit == m_mapStat.end())`）⇒ **呼叫順序影響最終容量**。
+* `SetUnitStat` 寫超過 `ucMaxLevel` 會**超出 vector 範圍**。
+
+#### (i) 新發現：附魔 tooltip 有**兩個參數順序相反**的分支
+
+`X2EnchantItem.cpp:1054-1066` 被 `#ifdef FIX_TOOLTIP` 切成兩版：
+
+| `FIX_TOOLTIP` | 型別串 | 參數順序 | 生效 |
+|---|---|---|---|
+| 已定義 | `"if"` | `(m_Time, fFinalDamage)` | ✅ `Always.h:2621` |
+| 未定義 | `"fi"` | `(fFinalDamage, m_Time)` | ❌ |
+
+⇒ 同一句提示，兩版把「時間」與「傷害」對調。
+**這裡也交叉驗證了 §8.4 的 `@n` 格式系統**：`GET_REPLACED_STRING((STR_ID_157, "if", …))`
+正是「型別串 + 可變參數」的真實用法 ⇒ §8.4 不是文件推測。
+
+#### (j) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| 5 個 server × 6 個 region 目錄 | 全部存在 ✅ |
+| `str_` 條數在 5 個 server 的 INI 都一樣 | 都是 **9** ✅ |
+| 三個 `*ame01_SOLES_INTERNAL.dsn` 的 DB/UID/PWD/SERVER | 三者**逐字相同** ✅ |
+| `utf-8` vs `cp949` 解碼 `config_gs.ini` | UTF-8 在 offset 117 失敗 ✅ 證明是 EUC-KR |
+| `GET_REPLACED_STRING` 用法 ↔ §8.4 格式字元表 | 互相印證 ✅ |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1247,7 +1370,7 @@ socketOptionColumnName = "C" & str2(j)   ' → CO1 … CW1（SOCKET_OPTION 的 9
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 75 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 79 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1326,6 +1449,10 @@ socketOptionColumnName = "C" & str2(j)   ' → CO1 … CW1（SOCKET_OPTION 的 9
 | 73 | `05` §10.4 | 只有 1 個硬寫死排除（`EP_QUICK_SLOT`） | **6 個**（`UT_NONE`/`UC_ANYONE`/`UNIT_TYPE UT_NONE`/`UC_NONE`/`SPT_GP`/`EP_QUICK_SLOT`） | 同上 | 預設值是非零列舉 |
 | 74 | `05` §11 | 驗證點「`ID` 唯一」可行 | `SpecialAbility` **不成立**（500/1000 各 90 列；1,331 列空白） | `xlrd` 全量 | 需改為兩層鍵 |
 | 75 | `05` §11 | 驗證點「`Option` → `SpecialAbility.ID` 可解析」可行 | **28 個孤兒 ID**（30005–30155 間隔 5），兩版都缺 | `xlrd` + `openpyxl` | 必須降級為警告 |
+| 76 | `05` §12.2 | `PBCT_DB` + `SetCheckCouponByPublisher(false)` | `TW_SERVICE` 實為 **`PBCT_UNUSUAL` + `true`** | 讀 5 個 config 全比對 | 舊值來自 `HK_SERVICE`，兩檔混用 |
+| 77 | `05` §12.2 | 啟動流程 5 步 | **漏 `KSimLayer::Begin()`**（`BaseServer.cpp:393`） | 讀 `BaseServer.cpp:389-405` | 只移植 `Init()` 不會啟動模擬層 |
+| 78 | `05` §12.1 | 只提 `config_gs.ini` | 其餘 4 server 是 `config_cn/lg/ch/gb.ini`，版本欄位全是 **`가나다`** 佔位值 | `ls` + 逐檔讀 | 拿別人的 config 當版本來源會拿到垃圾 |
+| 79 | `05` §12 | `<REGION>` 暗示 3 個（含 HK） | 實為 **6 個**；**`HK` 不是目錄**，是 `TW/` 內的檔名後綴 | `find -type d -name HK` = 0 | 導航陷阱 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
