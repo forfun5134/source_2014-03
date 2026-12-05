@@ -903,7 +903,7 @@ test('data042.kom header', async () => {
 | `KGSUser` 七個工單的 EventID 清單 | **1,084 條**（P0 252 / P1 195 / P2 110 / P3 172 / P4 103 / P5 185 / PX 67） | `07_server.md` §5A.4.3 |
 | 對帳式 −91 的拆解 | 75（`GSUserParty.h` 不編譯）+ **16**（`#ifdef/#else` 互斥分支，非 bug） | `07_server.md` §5A.4.3 |
 | 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
-| `_CASE` 型別改綁 | **405 / 422 = 96.0%** | `03_packets.md` §8.1.5 |
+| `_CASE` 型別改綁 | **410 / 427 站點**（327 個事件；struct 374、純量 31、STL 5） | `03_packets.md` §8.1.5.2 |
 | 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |
 | 封包 `typedef` 別名訊息 | **415**（`KPacketOK` 佔 142） | `03_packets.md` §8.2 |
 | `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（活，`KncWX2Server/`） | `03_packets.md` §8.4.3 |

@@ -889,18 +889,547 @@ case id: { KSerializer ks; ks.BeginReading( &spEvent_->m_kbuff ); \
 #define CASE( id )  _CASE( id, K##id )      // ← 只有不帶第二參數時才用同名型別
 ```
 
-**實測：`_CASE` 共 422 次，其中 405 次（96.0%）把型別改綁成「非同名」型別。**
+**實測（輪次 22 重新量測，修正了先前 422/405 的誤差）：**
 
-| 事件前綴 | → 目標型別前綴 | 次數 |
+| 度量 | 值 |
+|---|---|
+| `_CASE` 分派點 | **427** |
+| 相異（事件, 型別） | **352** |
+| ↳ 其中型別改綁 | **335** |
+| 相異事件 | 344 |
+| ↳ 其中有改綁 | **327** |
+
+⚠️ **先前的「422 次 / 405 次（96.0%）」少算了 5 處**，原因是舊正則用
+`[A-Za-z_]\w*` 抓第二引數，**抓不到含 `::` 或 `<>` 的型別**。漏掉的正是：
+
+| 事件 | 型別 | 位置 |
 |---|---|---|
-| `ERM_`（房間／Center） | `KEGS_*`（沿用客戶端封包） | 最多 |
-| `ESR_` | `KESR_*` | 17 |
-| `ERM_` | `UidType`（**純 8 bytes，完全沒有 struct**） | 12 |
-| `DBE_` | `KDBE_*` / `KEGS_*` / `UidType` | 8~10 |
-| `ELOG_` | `KStatistics*` | 9 |
+| `DBE_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ` | `std::wstring` | `GSGameDBThread.cpp:87` |
+| `DBE_SEARCH_UNIT_REQ` | `std::wstring` | `GSGameDBThread.cpp:124` |
+| `DBE_KNM_REQUEST_NEW_FRIEND_INFO_REQ` | `std::wstring` | `GSGameDBThread.cpp:125` |
+| `DBE_CHARACTER_LIST_REQ` | `std::wstring` | `GSGameDBThread.cpp:594` |
+| `ELOG_UPDATE_SHARE_ITEM_NOT` | `std::vector< KTradeShareItemInfo >` | `GSLogDBThread.cpp:251` |
+
+⇒ **而這 5 處恰好是最重要的一類**：「改綁」原本被理解成「換一顆封包 struct」，
+但這裡綁的是 **STL 型別**，序列化邏輯完全不同（見下方分類）。
+
+**410 個改綁站點，按目標型別分三類**：
+
+| 種類 | 站點 | 意思 | 重寫工作量 |
+|---|---|---|---|
+| `struct`（`K*`） | **374** | 換成另一顆封包 struct | 中：schema 已在別處定義，照抄即可 |
+| `prim`（`UidType`/`int`/`bool`） | **31** | **完全沒有 struct**，只收一個純量 | 低，但**極易漏**（見下） |
+| `STL`（`std::wstring`/`vector`） | **5** | 型別不是封包，走另一套序列化 | 高：要自己定二進位格式 |
+
+⚠️ **31 個 `prim` 是最危險的一類**。它們的 `_CASE` 寫成
+`_CASE( X, UidType )`，展開後是 `UidType kPacket; ks.Get(kPacket);`，
+**整個 event 的 payload 就是一個 `UidType`**。
+`Common/KncUidType.h:3` 定義 `typedef __int64 UidType;` ⇒ **8 bytes，且不是 struct**，
+所以 `ks.Get()` 直接讀一個整數，沒有欄位標籤也沒有長度前綴。
+
+其中 `ERM_CHECK_INVALID_USER_NOT` 一個事件就出現在 **8 處、7 個類別**：
+
+| 檔案 | 伺服器 |
+|---|---|
+| `CenterServer/BattleFieldRoom.cpp` | Center |
+| `CenterServer/DungeonRoom.cpp` | Center |
+| `CenterServer/PersonalShop.cpp` | Center |
+| `CenterServer/PvPRoom.cpp` | Center |
+| `CenterServer/Square.cpp` | Center |
+| `CenterServer/Trade.cpp` | Center |
+| `CenterServer/WeddingHall.cpp` | Center |
+| `LoginServer/PersonalShopAgency.cpp` | **Login** |
+
+這是「房間踢掉無效使用者」的通用通知 —— 但注意**它跨到了 LoginServer**。
+⇒ 重寫時這一個只有 8-byte payload 的通知，要在 **Center 與 Login 兩個伺服器各實作一次**。
+
+**31 個 `prim` 的完整清單**（`UidType` 25、`int` 5、`bool` 1）：
+
+| 事件 | 型別 | 位置 |
+|---|---|---|
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/BattleFieldRoom.cpp:353` |
+| `ECN_CHECK_INVALID_PVP_USER_NOT` | `UidType` | `CenterServer/CnServer.cpp:411` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/DungeonRoom.cpp:618` |
+| `EPM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/NewCnParty.cpp:1036` |
+| `EPM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/NewCnPartyManager.cpp:214` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/PersonalShop.cpp:149` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/PvPRoom.cpp:2152` |
+| `ERM_FIELD_USER_FRAME_INFO_NOT` | `int` | `CenterServer/Room.cpp:484` |
+| `ERM_ADD_UDP_CHECK_KICK_USER_NOT` | `UidType` | `CenterServer/Room.cpp:514` |
+| `ERM_REMOVE_LANBUG_CHECK_USER_NOT` | `UidType` | `CenterServer/Room.cpp:515` |
+| `ERM_REMOVE_LANBUG_VERIFY_USER_NOT` | `UidType` | `CenterServer/Room.cpp:516` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/Square.cpp:86` |
+| `ERM_SQUARE_LIST_INFO_NOT` | `UidType` | `CenterServer/Square.cpp:92` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/Trade.cpp:130` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `CenterServer/WeddingHall.cpp:159` |
+| `DBE_AGREE_HACK_USER_REQ` | `UidType` | `GameServer/GSAccountDBThread.cpp:112` |
+| `DBE_REPORT_HACK_USER_NOT` | `UidType` | `GameServer/GSAccountDBThread.cpp:113` |
+| `DBE_FAILED_SECOND_SECURITY_REQ` | `UidType` | `GameServer/GSAccountDBThread.cpp:127` |
+| `DBE_KEYBOARD_MAPPING_INFO_READ_REQ` | `UidType` | `GameServer/GSAccountDBThread.cpp:162` |
+| `DBE_CHAT_OPTION_INFO_READ_REQ` | `UidType` | `GameServer/GSAccountDBThread.cpp:169` |
+| `DBE_GET_PUNISHMENT_REQ` | `UidType` | `GameServer/GSAccountDBThread.cpp:212` |
+| `DBE_GET_ANTI_ADDICTION_INFO_REQ` | `UidType` | `GameServer/GSAccountDBThread.cpp:217` |
+| `DBE_ADMIN_INIT_SKILL_TREE_REQ` | `UidType` | `GameServer/GSGameDBThread.cpp:120` |
+| `ECN_CHECK_INVALID_PVP_USER_NOT` | `UidType` | `GameServer/GameServer.cpp:1360` |
+| `EGB_INCREASE_THE_PROTECTED_CRYSTAL_COUNT_NOT` | `int` | `GlobalServer/GlobalServer.cpp:552` |
+| `EGB_TODAY_RANDOM_QUEST_REQ` | `UidType` | `GlobalServer/GlobalUser.cpp:124` |
+| `DBE_LOCAL_RANKING_RESET_REQ` | `int` | `LoginServer/LoginGameDBThread.cpp:144` |
+| `ELG_LOCAL_RANKING_SYSTEM_INFO_CHECK_NOT` | `int` | `LoginServer/LoginLocalRankingManager.cpp:162` |
+| `DBE_LOCAL_RANKING_RESET_CHECK_ACK` | `int` | `LoginServer/LoginLocalRankingManager.cpp:163` |
+| `ELG_CLEAR_RANKING_NOT` | `bool` | `LoginServer/LoginServer.cpp:679` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | `LoginServer/PersonalShopAgency.cpp:378` |
+
+⇒ 觀察：`UidType` 那 25 個幾乎全是「對某個角色做事」的輕量指令
+（踢人、懲罰查詢、鍵盤設定讀取、防沉迷資訊、技能頁重置…），
+payload 就是目標角色的 UID。**這類事件最容易在重寫時被誤判成「需要完整 struct」。**
 
 ⇒ **所以「EventID ↔ struct」是一對多、多對一的關係，不是 1:1。**
 ⇒ **任何「用 EventID 數量估 struct 數量」或反之的推算都會錯。**
+
+#### 8.1.5.1 同一事件在不同伺服器綁不同型別（6 個）
+
+這是靜態分析最容易誤判的地方：一個 EventID 全域只有一個號碼，
+但**不同伺服器收到它時，反序列化的型別不一樣**。
+
+| 事件 | 型別分歧 |
+|---|---|
+| `DBE_SERVER_ON_ACK` | `KDBE_CENTER_*` / `KDBE_CHANNEL_*` / `KDBE_GAME_*` / `KDBE_LOGIN_SERVER_ON_ACK`（**四種**） |
+| `DBE_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` 或 **`KNetAddress`** |
+| `ELG_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` 或 **`KNetAddress`** |
+| `DBE_ACCOUNT_SELECT_UNIT_REQ` | `KDBE_SELECT_UNIT_ACK` 或 `KEGS_SELECT_UNIT_ACK` |
+| `DBE_ACCOUNT_DELETE_UNIT_REQ` | `KEGS_DELETE_UNIT_ACK` 或 `KEGS_FINAL_DELETE_UNIT_ACK` |
+| `DBE_ADMIN_INIT_SKILL_TREE_REQ` | `KDBE_INIT_SKILL_TREE_REQ` 或 **`UidType`** |
+
+⇒ 重寫時**同一個 EventID 可能需要兩套 schema**，不能建全域 1:1 對照表。
+
+**改綁站點按伺服器分佈**：`CenterServer` **164**、`GameServer` 111、
+`LoginServer` 93、`GlobalServer` 28、`ChannelServer` 7、`Common` 4、`GameClient` 3。
+
+⇒ **`CenterServer` 佔 40%**：房間／廣場／PvP／交易全在這裡，
+它們收到的事件多數來自 `GameServer`（`ERM_` 前綴），但反序列化成 `KEGS_*`（客戶端封包）。
+這是「同一個封包在 Center 與 GS 之間原樣轉發」的設計。
+
+#### 8.1.5.2 完整對照表（410 個站點）
+
+工具：`python3 tools/audit_case_rebinding.py`（`--kind STL|prim|struct`、`--check`）
+
+| `DBE_CHARACTER_LIST_REQ` | `std::wstring` | STL | `KncWX2Server/GameServer/GSGameDBThread.cpp:594` |
+| `DBE_KNM_REQUEST_NEW_FRIEND_INFO_REQ` | `std::wstring` | STL | `KncWX2Server/GameServer/GSGameDBThread.cpp:125` |
+| `DBE_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ` | `std::wstring` | STL | `KncWX2Server/GameServer/GSGameDBThread.cpp:87` |
+| `DBE_SEARCH_UNIT_REQ` | `std::wstring` | STL | `KncWX2Server/GameServer/GSGameDBThread.cpp:124` |
+| `ELOG_UPDATE_SHARE_ITEM_NOT` | `std::vector< KTradeShareItemInfo >` | STL | `KncWX2Server/GameServer/GSLogDBThread.cpp:251` |
+| `DBE_ADMIN_INIT_SKILL_TREE_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSGameDBThread.cpp:120` |
+| `DBE_AGREE_HACK_USER_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:112` |
+| `DBE_CHAT_OPTION_INFO_READ_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:169` |
+| `DBE_FAILED_SECOND_SECURITY_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:127` |
+| `DBE_GET_ANTI_ADDICTION_INFO_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:217` |
+| `DBE_GET_PUNISHMENT_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:212` |
+| `DBE_KEYBOARD_MAPPING_INFO_READ_REQ` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:162` |
+| `DBE_LOCAL_RANKING_RESET_CHECK_ACK` | `int` | prim | `KncWX2Server/LoginServer/LoginLocalRankingManager.cpp:163` |
+| `DBE_LOCAL_RANKING_RESET_REQ` | `int` | prim | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:144` |
+| `DBE_REPORT_HACK_USER_NOT` | `UidType` | prim | `KncWX2Server/GameServer/GSAccountDBThread.cpp:113` |
+| `ECN_CHECK_INVALID_PVP_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/CnServer.cpp:411` |
+| `ECN_CHECK_INVALID_PVP_USER_NOT` | `UidType` | prim | `KncWX2Server/GameServer/GameServer.cpp:1360` |
+| `EGB_INCREASE_THE_PROTECTED_CRYSTAL_COUNT_NOT` | `int` | prim | `KncWX2Server/GlobalServer/GlobalServer.cpp:552` |
+| `EGB_TODAY_RANDOM_QUEST_REQ` | `UidType` | prim | `KncWX2Server/GlobalServer/GlobalUser.cpp:124` |
+| `ELG_CLEAR_RANKING_NOT` | `bool` | prim | `KncWX2Server/LoginServer/LoginServer.cpp:679` |
+| `ELG_LOCAL_RANKING_SYSTEM_INFO_CHECK_NOT` | `int` | prim | `KncWX2Server/LoginServer/LoginLocalRankingManager.cpp:162` |
+| `EPM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/NewCnParty.cpp:1036` |
+| `EPM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/NewCnPartyManager.cpp:214` |
+| `ERM_ADD_UDP_CHECK_KICK_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/Room.cpp:514` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:353` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/DungeonRoom.cpp:618` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/PersonalShop.cpp:149` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/PvPRoom.cpp:2152` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/Square.cpp:86` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/Trade.cpp:130` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/WeddingHall.cpp:159` |
+| `ERM_CHECK_INVALID_USER_NOT` | `UidType` | prim | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:378` |
+| `ERM_FIELD_USER_FRAME_INFO_NOT` | `int` | prim | `KncWX2Server/CenterServer/Room.cpp:484` |
+| `ERM_REMOVE_LANBUG_CHECK_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/Room.cpp:515` |
+| `ERM_REMOVE_LANBUG_VERIFY_USER_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/Room.cpp:516` |
+| `ERM_SQUARE_LIST_INFO_NOT` | `UidType` | prim | `KncWX2Server/CenterServer/Square.cpp:92` |
+| `DBE_ACCOUNT_CREATE_UNIT_REQ` | `KEGS_CREATE_UNIT_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:91` |
+| `DBE_ACCOUNT_DELETE_UNIT_REQ` | `KEGS_FINAL_DELETE_UNIT_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:103` |
+| `DBE_ACCOUNT_DELETE_UNIT_REQ` | `KEGS_DELETE_UNIT_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:105` |
+| `DBE_ACCOUNT_QUEST_COMPLETE_GAME_DB_REQ` | `KDBE_ACCOUNT_QUEST_COMPLETE_ACK` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:443` |
+| `DBE_ACCOUNT_QUEST_COMPLETE_REQ` | `KDBE_QUEST_COMPLETE_REQ` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:196` |
+| `DBE_ACCOUNT_SELECT_UNIT_REQ` | `KDBE_SELECT_UNIT_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:94` |
+| `DBE_ACCOUNT_SELECT_UNIT_REQ` | `KEGS_SELECT_UNIT_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:96` |
+| `DBE_ADMIN_CHANGE_AUTH_LEVEL_REQ` | `KEGS_ADMIN_CHANGE_AUTH_LEVEL_REQ` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:88` |
+| `DBE_ADMIN_CHANGE_ED_REQ` | `KEGS_ADMIN_CHANGE_ED_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:108` |
+| `DBE_ADMIN_GET_AUTH_LEVEL_LIST_REQ` | `KEGS_ADMIN_GET_AUTH_LEVEL_LIST_REQ` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:89` |
+| `DBE_ADMIN_GET_GUILD_SKILL_POINT_ACK` | `KELG_ADMIN_GET_GUILD_SKILL_POINT_ACK` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:700` |
+| `DBE_ADMIN_GET_GUILD_SKILL_POINT_REQ` | `KELG_ADMIN_GET_GUILD_SKILL_POINT_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:81` |
+| `DBE_ADMIN_INIT_SKILL_TREE_REQ` | `KDBE_INIT_SKILL_TREE_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:118` |
+| `DBE_ADMIN_MODIFY_UNIT_LEVEL_REQ` | `KEGS_ADMIN_MODIFY_UNIT_LEVEL_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:107` |
+| `DBE_BAD_ATTITUDE_USER_LOG_NOT` | `KERM_BAD_ATTITUDE_USER_LOG_NOT` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:311` |
+| `DBE_BREAK_PSHOP_AGENCY_ACK` | `KERM_BREAK_PSHOP_AGENCY_NOT` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:750` |
+| `DBE_BREAK_PSHOP_AGENCY_REQ` | `KERM_BREAK_PSHOP_AGENCY_NOT` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:116` |
+| `DBE_BUY_PSHOP_AGENCY_ITEM_ACK` | `KDBE_BUY_PSHOP_AGENCY_ITEM_REQ` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:405` |
+| `DBE_CATCH_HACKUSER_INTO_NOT` | `KEGS_CATCH_HACKUSER_INFO_NOT` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:345` |
+| `DBE_CHANGE_NICK_NAME_REQ` | `KEGS_CHANGE_NICK_NAME_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:136` |
+| `DBE_CHANGE_NICK_NAME_REQ` | `KEGS_CHANGE_NICK_NAME_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread2nd.cpp:36` |
+| `DBE_CHANNEL_CHANGE_ACCOUNT_SELECT_UNIT_REQ` | `KDBE_CHANNEL_CHANGE_GAME_SELECT_UNIT_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:100` |
+| `DBE_CHANNEL_LIST_2ND_ACK` | `KDBE_CHANNEL_LIST_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1576` |
+| `DBE_CHARACTER_LIST_2ND_REQ` | `KEGS_CHARACTER_LIST_1ST_ACK` | struct | `KncWX2Server/GameServer/GSGameDBThread2nd.cpp:29` |
+| `DBE_CHECK_NICKNAME_FOR_INVITE_PARTY_ACK` | `KELG_INVITE_PARTY_FIND_RECEIVER_ACK` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:140` |
+| `DBE_CHECK_NICKNAME_FOR_INVITE_PARTY_ACK` | `KELG_INVITE_PARTY_FIND_RECEIVER_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:394` |
+| `DBE_CHECK_NICKNAME_FOR_INVITE_PARTY_REQ` | `KELG_INVITE_PARTY_FIND_RECEIVER_REQ` | struct | `KncWX2Server/GlobalServer/GlobalGameDBThread.cpp:73` |
+| `DBE_CHECK_NICKNAME_FOR_INVITE_PARTY_REQ` | `KELG_INVITE_PARTY_FIND_RECEIVER_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:138` |
+| `DBE_CHECK_NICK_NAME_REQ` | `KEGS_CHECK_NICK_NAME_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:481` |
+| `DBE_COUPLE_PROPOSE_USER_FIND_REQ` | `KEGS_COUPLE_PROPOSE_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:478` |
+| `DBE_DB_LOG_DUNGEON_NOT` | `KE_LOCAL_LOG_DUNGEON_NOT` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:105` |
+| `DBE_DELETE_APLLY_FOR_ACCEPT_JOIN_GUILD_REQ` | `KELG_ACCEPT_JOIN_GUILD_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:95` |
+| `DBE_DELETE_APPLY_JOIN_GUILD_REQ` | `KELG_DELETE_APPLY_JOIN_GUILD_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:97` |
+| `DBE_DELETE_UNIT_STAT_NOT` | `KEGS_DELETE_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:108` |
+| `DBE_ENTRY_POINT_CHECK_NICK_NAME_REQ` | `KEGS_ENTRY_POINT_CHECK_NICK_NAME_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:595` |
+| `DBE_ENTRY_POINT_CHECK_NICK_NAME_REQ` | `KEGS_ENTRY_POINT_CHECK_NICK_NAME_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread2nd.cpp:33` |
+| `DBE_EVENT_PROPOSE_USER_FIND_REQ` | `KEGS_USE_PROPOSE_ITEM_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:540` |
+| `DBE_GAME_CREATE_UNIT_REQ` | `KEGS_CREATE_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:92` |
+| `DBE_GAME_DELETE_UNIT_REQ` | `KEGS_DELETE_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:95` |
+| `DBE_GAME_DELETE_UNIT_REQ` | `KEGS_DELETE_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread2nd.cpp:35` |
+| `DBE_GAME_FINAL_DELETE_UNIT_REQ` | `KEGS_FINAL_DELETE_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:98` |
+| `DBE_GAME_LOCAL_RANKING_WATCH_UNIT_REQ` | `KELG_LOCAL_RANKING_WATCH_UNIT_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:147` |
+| `DBE_GAME_RESTORE_UNIT_REQ` | `KEGS_RESTORE_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:99` |
+| `DBE_GAME_SELECT_UNIT_REQ` | `KEGS_SELECT_UNIT_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:102` |
+| `DBE_GET_CREATE_UNIT_TODAY_COUNT_REQ` | `KEGS_GET_CREATE_UNIT_TODAY_COUNT_ACK` | struct | `KncWX2Server/GameServer/GSGameDBThread2nd.cpp:32` |
+| `DBE_GET_GUILD_SKILL_IN_BOARD_REQ` | `KELG_GET_GUILD_SKILL_IN_BOARD_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:91` |
+| `DBE_GET_MY_MESSENGER_SN_REQ` | `KEGS_GET_MY_MESSENGER_SN_REQ` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:115` |
+| `DBE_GET_SHARE_BANK_REQ` | `KEGS_GET_SHARE_BANK_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:356` |
+| `DBE_GET_WEB_POINT_REWARD_CHECK_NICKNAME_ACK` | `KDBE_GET_WEB_POINT_REWARD_ACK` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:714` |
+| `DBE_GET_WEB_POINT_REWARD_CHECK_NICKNAME_REQ` | `KDBE_GET_WEB_POINT_REWARD_ACK` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:106` |
+| `DBE_INCREASE_WEB_POINT_LOG_NOT` | `KDBE_INCREASE_WEB_POINT_ACK` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:307` |
+| `DBE_INSERT_PURCHASED_CASH_ITEM_REQ` | `KDBE_INSERT_ITEM_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:130` |
+| `DBE_INVITE_GUILD_NICKNAME_CHECK_REQ` | `KELG_INVITE_GUILD_ACK` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:257` |
+| `DBE_JACKPOT_EVENT_UPDATE_REQ` | `KJackPotEventWinInfo` | struct | `KncWX2Server/GlobalServer/GlobalLogDBThread.cpp:87` |
+| `DBE_MODIFY_REG_GUILD_AD_REQ` | `KELG_MODIFY_REG_GUILD_AD_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:93` |
+| `DBE_NEW_ACCOUNT_QUEST_GAME_DB_REQ` | `KDBE_NEW_QUEST_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:442` |
+| `DBE_NEW_ACCOUNT_QUEST_REQ` | `KDBE_NEW_QUEST_REQ` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:195` |
+| `DBE_NEW_USER_JOIN_REQ` | `KEGS_NEW_USER_JOIN_REQ` | struct | `KncWX2Server/LoginServer/LoginAccountDBThread.cpp:78` |
+| `DBE_OPEN_PSHOP_AGENCY_ACK` | `KERM_OPEN_PERSONAL_SHOP_ACK` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:383` |
+| `DBE_OPEN_PSHOP_AGENCY_REQ` | `KERM_OPEN_PERSONAL_SHOP_ACK` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:115` |
+| `DBE_PAYLETTER_BILLING_ERROR_BUY_PACKET_NOT` | `KEBILL_BUY_PRODUCT_REQ` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:399` |
+| `DBE_PAYLETTER_BILLING_ERROR_COUPON_PACKET_NOT` | `KEBILL_USE_COUPON_REQ` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:401` |
+| `DBE_PAYLETTER_BILLING_ERROR_GIFT_PACKET_NOT` | `KEBILL_GIFT_ITEM_REQ` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:400` |
+| `DBE_PCBANG_IP_AND_MAC_INFO_NOT` | `KECH_PCBANG_IP_AND_MAC_INFO_NOT` | struct | `KncWX2Server/ChannelServer/ChannelLogDBThread.cpp:129` |
+| `DBE_REG_PSHOP_AGENCY_ITEM_ACK` | `KERM_REG_PERSONAL_SHOP_ITEM_ACK` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:396` |
+| `DBE_REG_PSHOP_AGENCY_ITEM_REQ` | `KERM_REG_PERSONAL_SHOP_ITEM_ACK` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:117` |
+| `DBE_REG_REJECTED_USER_NOT` | `KELG_REG_REJECTED_USER_NOT` | struct | `KncWX2Server/LoginServer/LoginAccountDBThread.cpp:91` |
+| `DBE_REG_TRADE_BLOCK_USER_NOT` | `KELG_REG_REJECTED_USER_NOT` | struct | `KncWX2Server/LoginServer/LoginAccountDBThread.cpp:96` |
+| `DBE_RELATIONSHIP_INFO_GAME_DB_ACK` | `KEGS_RELATIONSHIP_INFO_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:448` |
+| `DBE_RELATIONSHIP_INFO_GAME_DB_REQ` | `KELG_RELATIONSHIP_INFO_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:155` |
+| `DBE_RESULT_WEB_POINT_REWARD_NOT` | `KDBE_GET_WEB_POINT_REWARD_ACK` | struct | `KncWX2Server/LoginServer/LoginNXWebDBThread.cpp:71` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_ACK` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1454` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_ACK` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/GlobalServer/GlobalServer.cpp:540` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_ACK` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:738` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_REQ` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/CenterServer/CnSMSDBThread.cpp:27` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_REQ` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/GameServer/GSSMSDBThread.cpp:27` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_REQ` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/GlobalServer/GlobalSMSDBThread.cpp:27` |
+| `DBE_SEND_PHONE_MSG_FOR_MORNITORING_REQ` | `KDBE_SEND_PHONE_MSG_NOT` | struct | `KncWX2Server/LoginServer/LoginSMSDBThread.cpp:27` |
+| `DBE_SERVER_ON_ACK` | `KDBE_CENTER_SERVER_ON_ACK` | struct | `KncWX2Server/CenterServer/CnServer.cpp:405` |
+| `DBE_SERVER_ON_ACK` | `KDBE_CHANNEL_SERVER_ON_ACK` | struct | `KncWX2Server/ChannelServer/ChannelServer.cpp:584` |
+| `DBE_SERVER_ON_ACK` | `KDBE_GAME_SERVER_ON_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1312` |
+| `DBE_SERVER_ON_ACK` | `KDBE_LOGIN_SERVER_ON_ACK` | struct | `KncWX2Server/GlobalServer/GlobalServer.cpp:528` |
+| `DBE_SERVER_ON_ACK` | `KDBE_LOGIN_SERVER_ON_ACK` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:652` |
+| `DBE_SERVER_ON_REQ` | `KNetAddress` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:71` |
+| `DBE_SERVER_ON_REQ` | `KNetAddress` | struct | `KncWX2Server/ChannelServer/ChannelLogDBThread.cpp:80` |
+| `DBE_SERVER_ON_REQ` | `KNetAddress` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:86` |
+| `DBE_SERVER_ON_REQ` | `KNetAddress` | struct | `KncWX2Server/GlobalServer/GlobalLogDBThread.cpp:69` |
+| `DBE_SERVER_ON_REQ` | `KNetAddress` | struct | `KncWX2Server/LoginServer/LoginLogDBThread.cpp:69` |
+| `DBE_UPDATE_CHANNEL_RANDOMKEY_NOT` | `KDBE_UPDATE_CHANNEL_RANDOMKEY_ACK` | struct | `KncWX2Server/GameServer/GSAccountDBThread.cpp:150` |
+| `DBE_UPDATE_CHECK_POWER_REQ` | `KDBE_START_CHECK_POWER_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:572` |
+| `DBE_UPDATE_EVENT_TIME_NOT` | `KDBE_UPDATE_EVENT_TIME_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:398` |
+| `DBE_UPDATE_MODULE_INFO_LIST_ACK` | `KDBE_GET_MODULE_INFO_LIST_ACK` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:733` |
+| `DBE_UPDATE_MODULE_INFO_LIST_REQ` | `KDBE_GET_MODULE_INFO_LIST_ACK` | struct | `KncWX2Server/LoginServer/LoginLogDBThread.cpp:97` |
+| `DBE_UPDATE_SEAL_DATA_NOT` | `KDBE_SEAL_ITEM_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:359` |
+| `DBE_UPDATE_SERVER_INFO_ACK` | `KServerList` | struct | `KncWX2Server/CenterServer/CnServer.cpp:406` |
+| `DBE_UPDATE_SERVER_INFO_ACK` | `KServerList` | struct | `KncWX2Server/ChannelServer/ChannelServer.cpp:585` |
+| `DBE_UPDATE_SERVER_INFO_ACK` | `KServerList` | struct | `KncWX2Server/GameServer/GameServer.cpp:1313` |
+| `DBE_UPDATE_SHARE_ITEM_FOR_MOVE_SLOT_REQ` | `KDBE_UPDATE_SHARE_ITEM_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:358` |
+| `DBE_UPDATE_UNIT_CONNECT_TIME_EVENT_INFO_NOT` | `KDBE_UPDATE_UNIT_INFO_REQ` | struct | `KncWX2Server/GameServer/GSEventDBThread.cpp:78` |
+| `DBE_VERIFY_SERVER_CONNECT_ACK` | `KECN_VERIFY_SERVER_CONNECT_ACK` | struct | `KncWX2Server/CenterServer/CnUser.cpp:63` |
+| `DBE_VERIFY_SERVER_CONNECT_ACK` | `KECN_VERIFY_SERVER_CONNECT_ACK` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:104` |
+| `DBE_VERIFY_SERVER_CONNECT_ACK` | `KECN_VERIFY_SERVER_CONNECT_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:134` |
+| `DBE_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:74` |
+| `DBE_VERIFY_SERVER_CONNECT_REQ` | `KNetAddress` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:76` |
+| `DBE_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` | struct | `KncWX2Server/GlobalServer/GlobalLogDBThread.cpp:72` |
+| `DBE_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` | struct | `KncWX2Server/LoginServer/LoginLogDBThread.cpp:74` |
+| `DBE_VERIFY_SERVER_CONNECT_REQ` | `KNetAddress` | struct | `KncWX2Server/LoginServer/LoginLogDBThread.cpp:76` |
+| `DBE_WEDDING_ITEM_FIND_INFO_ACK` | `KELG_WEDDING_ITEM_FIND_INFO_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:451` |
+| `DBE_WEDDING_ITEM_FIND_INFO_REQ` | `KELG_WEDDING_ITEM_FIND_INFO_REQ` | struct | `KncWX2Server/LoginServer/LoginGameDBThread.cpp:156` |
+| `DBE_WEDDING_ITEM_INFO_REQ` | `KEGS_WEDDING_ITEM_INFO_REQ` | struct | `KncWX2Server/GameServer/GSGameDBThread.cpp:482` |
+| `DLG_UPDATE_EXPAND_GUILD_MAX_MEMBER_NOT` | `KDBE_EXPAND_GUILD_MAX_MEMBER_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:264` |
+| `EBILL_GN_CHANGE_GAME_CURRENCY_FAIL_NOT` | `KEJSON_GN_CHANGE_GAME_CURRENCY_ACK` | struct | `KncWX2Server/LoginServer/LoginBillingDBThread.cpp:52` |
+| `EBILL_GN_TRANSACTION_CHECK_REQ` | `KEJSON_GN_TRANSACTION_REQ` | struct | `KncWX2Server/LoginServer/LoginBillingDBThread.cpp:53` |
+| `EBILL_INVENTORY_INQUIRY_REQ` | `KEGS_BILL_INVENTORY_INQUIRY_REQ` | struct | `KncWX2Server/GameServer/GSBillingDBThread.cpp:35` |
+| `EBILL_PREPARE_BUY_PRODUCT_REQ` | `KEBILL_BUY_PRODUCT_REQ` | struct | `KncWX2Server/GameServer/GSBillingDBThread.cpp:38` |
+| `EBILL_PREPARE_GIFT_ITEM_REQ` | `KEBILL_GIFT_ITEM_REQ` | struct | `KncWX2Server/GameServer/GSBillingDBThread.cpp:43` |
+| `EBILL_USE_COUPON_RESERVE_REQ` | `KEBILL_USE_COUPON_REQ` | struct | `KncWX2Server/GameServer/GSBillingDBThread.cpp:50` |
+| `EBILL_USE_COUPON_RESERVE_REQ` | `KEBILL_USE_COUPON_REQ` | struct | `KncWX2Server/LoginServer/LoginBillingDBThread.cpp:43` |
+| `ECN_MEGAPHONE_MESSAGE_NOT` | `KEGS_MEGAPHONE_MESSAGE_NOT` | struct | `KncWX2Server/CenterServer/CnServer.cpp:421` |
+| `ECN_MEGAPHONE_MESSAGE_NOT` | `KEGS_MEGAPHONE_MESSAGE_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1367` |
+| `ECN_NOTIFY_MSG_NOT` | `KEGS_NOTIFY_MSG_NOT` | struct | `KncWX2Server/CenterServer/CnServer.cpp:407` |
+| `ECN_NOTIFY_MSG_NOT` | `KEGS_NOTIFY_MSG_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1320` |
+| `ECN_UDP_KICK_GAMEEDIT_NOT` | `KEGS_UDP_KICK_GAMEEDIT_NOT` | struct | `KncWX2Server/CenterServer/CnServer.cpp:444` |
+| `ECN_UDP_KICK_GAMEEDIT_NOT` | `KEGS_UDP_KICK_GAMEEDIT_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1501` |
+| `ECN_UPDATE_SERVER_INFO_ACK` | `KServerList` | struct | `KncWX2Server/CenterServer/CnUser.cpp:64` |
+| `ECN_UPDATE_SERVER_INFO_REQ` | `KServerInfo` | struct | `KncWX2Server/CenterServer/CnUser.cpp:66` |
+| `ECN_VERIFY_SERVER_CONNECT_REQ` | `KNetAddress` | struct | `KncWX2Server/CenterServer/CnUser.cpp:60` |
+| `ECN_WORLD_TRIGGER_RELOCATION_REQ` | `KEGS_WORLD_TRIGGER_RELOCATION_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:362` |
+| `ECN_WORLD_TRIGGER_RELOCATION_REQ` | `KEGS_WORLD_TRIGGER_RELOCATION_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:642` |
+| `ECN_WORLD_TRIGGER_RELOCATION_REQ` | `KEGS_WORLD_TRIGGER_RELOCATION_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2188` |
+| `EGB_ADMIN_HERO_PVP_USER_ADD_REQ` | `KEGS_ADMIN_HERO_PVP_USER_ADD_REQ` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:147` |
+| `EGB_ADMIN_HERO_PVP_USER_REMOVE_REQ` | `KEGS_ADMIN_HERO_PVP_USER_REMOVE_REQ` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:148` |
+| `EGB_ADMIN_NOTIFY_HERO_PVP_USER_REQ` | `KEGS_ADMIN_NOTIFY_HERO_PVP_USER_REQ` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:149` |
+| `EGB_AUTO_PARTY_MAKING_SUCCESS_REPLY_NOT` | `KEGS_AUTO_PARTY_MAKING_SUCCESS_REPLY_NOT` | struct | `KncWX2Server/GlobalServer/AutoParty.cpp:481` |
+| `EGB_INVITE_PARTY_FIND_RECEIVER_REQ` | `KELG_INVITE_PARTY_FIND_RECEIVER_REQ` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:139` |
+| `EGB_INVITE_PARTY_GET_RECEIVER_USER_INFO_ACK` | `KELG_INVITE_PARTY_FIND_RECEIVER_ACK` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:141` |
+| `EGB_JACKPOT_EVENT_NOTIFY_NOT` | `KEGS_NOTIFY_MSG_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1516` |
+| `EGB_JACKPOT_EVENT_POST_NOT` | `KDBE_INSERT_REWARD_TO_POST_REQ` | struct | `KncWX2Server/GameServer/GameServer.cpp:1517` |
+| `EGB_MATCH_MAKING_SUCCESS_REPLY_NOT` | `KEGS_MATCH_MAKING_SUCCESS_REPLY_NOT` | struct | `KncWX2Server/GlobalServer/Match.cpp:604` |
+| `EGB_MODULE_INFO_UPDATE_NOT` | `KEGS_MODULE_INFO_UPDATE_NOT` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:157` |
+| `EGB_REGROUP_PARTY_FOR_AUTO_PARTY_DUNGEON_GAME_ACK` | `KEPM_REGROUP_PARTY_FOR_AUTO_PARTY_DUNGEON_GAME_ACK` | struct | `KncWX2Server/GlobalServer/AutoParty.cpp:483` |
+| `EGB_SHUT_DOWN_NOTIFY_NOT` | `KEGS_NOTIFY_MSG_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1474` |
+| `EGB_UPDATE_CCU_INFO_NOT` | `KELG_UPDATE_CCU_INFO_NOT` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:118` |
+| `EGB_UPDATE_GLOBAL_MISSION_INFO_NOT` | `KEGB_GET_GLOBAL_MISSION_INFO_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1562` |
+| `EGB_UPDATE_MISSION_INFO_NOT` | `KEGB_GET_MISSION_INFO_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1460` |
+| `EGB_VERIFY_SERVER_CONNECT_ACK` | `KECN_VERIFY_SERVER_CONNECT_ACK` | struct | `KncWX2Server/GameServer/GlobalProxy.cpp:58` |
+| `EGB_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:103` |
+| `EGIANT_ROLEREG_CREATE_GUILD_ACK` | `KEGIANT_ROLEREG` | struct | `KncWX2Server/Common/OnlyGlobal/AuthAndBilling/CN/GiantRoleReg.cpp:39` |
+| `EGIANT_ROLEREG_CREATE_UNIT_ACK` | `KEGIANT_ROLEREG` | struct | `KncWX2Server/Common/OnlyGlobal/AuthAndBilling/CN/GiantRoleReg.cpp:34` |
+| `EGIANT_ROLEREG_DELETE_GUILD_ACK` | `KEGIANT_ROLEREG` | struct | `KncWX2Server/Common/OnlyGlobal/AuthAndBilling/CN/GiantRoleReg.cpp:41` |
+| `EGIANT_ROLEREG_DELETE_UNIT_ACK` | `KEGIANT_ROLEREG` | struct | `KncWX2Server/Common/OnlyGlobal/AuthAndBilling/CN/GiantRoleReg.cpp:36` |
+| `EGS_APPLY_COUPON_REQ` | `KPurchaseCoupon` | struct | `KncWX2Server/GameServer/NexonBilling.cpp:99` |
+| `EGS_CHAT_ACK` | `KPacketOK` | struct | `KncWX2Server/GameClient/KncRobot.cpp:279` |
+| `EGS_ENTER_NPC_HOUSE_ACK` | `KPacketOK` | struct | `KncWX2Server/GameClient/KncRobot.cpp:262` |
+| `EGS_LEAVE_ROOM_ACK` | `KPacketOK` | struct | `KncWX2Server/GameClient/KncRobot.cpp:278` |
+| `EGS_LOCAL_RANKING_INQUIRY_REQ` | `KLocalRankingInquiryData` | struct | `KncWX2Server/GameServer/GSLocalRankingManager.cpp:117` |
+| `EGS_LOCAL_RANKING_INQUIRY_REQ` | `KLocalRankingInquiryData` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:422` |
+| `ELG_ADD_WEDDING_HALL_INFO_NOT` | `KDBE_LOAD_WEDDING_HALL_INFO_ACK` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:780` |
+| `ELG_ADMIN_KICK_USER_REQ` | `KEGS_ADMIN_KICK_USER_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:173` |
+| `ELG_ADMIN_SHOW_ED_CHEAT_REQ` | `KEGS_ADMIN_SHOW_ED_CHEAT_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:351` |
+| `ELG_CHECK_MACHINE_ID_REQ` | `KEGS_CHECK_MACHINE_ID_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:382` |
+| `ELG_COUPLE_PROPOSE_AGREE_CHECK_NOT` | `KEGS_COUPLE_PROPOSE_AGREE_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:445` |
+| `ELG_COUPLE_PROPOSE_RESULT_FAIL_NOT` | `KERM_COUPLE_PROPOSE_RESULT_FAIL_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:446` |
+| `ELG_COUPLE_PROPOSE_RESULT_SUCCESS_NOT` | `KERM_COUPLE_PROPOSE_RESULT_SUCCESS_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:444` |
+| `ELG_DISCONNECT_SERVER_REPORT_NOT` | `KE_DISCONNECT_SERVER_REPORT_NOT` | struct | `KncWX2Server/GlobalServer/GlobalUser.cpp:110` |
+| `ELG_DISCONNECT_SERVER_REPORT_NOT` | `KE_DISCONNECT_SERVER_REPORT_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:367` |
+| `ELG_EVENT_PROPOSE_AGREE_CHECK_NOT` | `KEGS_EVENT_PROPOSE_AGREE_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:466` |
+| `ELG_EVENT_PROPOSE_RESULT_SUCCESS_NOT` | `KERM_EVENT_PROPOSE_RESULT_SUCCESS_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:467` |
+| `ELG_FIND_FRIEND_UNIT_INFO_REQ` | `KEGS_UPDATE_FRIEND_INFO_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:211` |
+| `ELG_GET_RECOMMEND_USER_LIST_REQ` | `KDBE_GET_RECOMMEND_USER_LIST_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:340` |
+| `ELG_GET_RECRUIT_RECRUITER_LIST_REQ` | `KEGS_GET_RECRUIT_RECRUITER_LIST_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:477` |
+| `ELG_GN_CHANGE_GAME_CURRENCY_NOT` | `KEBILL_GN_CHANGE_GAME_CURRENCY_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:472` |
+| `ELG_GUILD_LEVEL_UP_NOTIFY_NOT` | `KEGS_NOTIFY_MSG_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1395` |
+| `ELG_INIT_GUILD_SKILL_DEL_ITEM_ACK` | `KDBE_INIT_GUILD_SKILL_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:302` |
+| `ELG_INSERT_TITLE_NOT` | `KDBE_INSERT_TITLE_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:203` |
+| `ELG_INVITE_PARTY_GET_RECEIVER_USER_INFO_ACK` | `KELG_INVITE_PARTY_FIND_RECEIVER_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:395` |
+| `ELG_KNM_REQUEST_NEW_FRIEND_INFO_REQ` | `KEGS_KNM_REQUEST_NEW_FRIEND_INFO_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:167` |
+| `ELG_KNM_TOGETHER_REQ` | `KEGS_KNM_TOGETHER_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:169` |
+| `ELG_MODULE_INFO_UPDATE_NOT` | `KEGS_MODULE_INFO_UPDATE_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:372` |
+| `ELG_PRESENT_MESSAGE_TO_RECEIVER_NOT` | `KEGS_PRESENT_MESSAGE_TO_RECEIVER_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:189` |
+| `ELG_RECOMMEND_USER_RESULT_NOT` | `KEGS_RECOMMEND_USER_RESULT_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:179` |
+| `ELG_REGISTER_RECRUITER_NOT` | `KEGS_REGISTER_RECRUITER_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:476` |
+| `ELG_REG_TRADE_BLOCK_USER_NOT` | `KELG_REG_REJECTED_USER_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:362` |
+| `ELG_RELATIONSHIP_INFO_GAME_SERVER_ACK` | `KEGS_RELATIONSHIP_INFO_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:449` |
+| `ELG_REQUEST_TUTORIAL_REPLY_NOT` | `KEGS_REQUEST_TUTORIAL_REPLY_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:185` |
+| `ELG_RESET_GUILD_SKILL_DEL_ITEM_ACK` | `KDBE_RESET_GUILD_SKILL_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:299` |
+| `ELG_SECURITY_AUTH_REQ` | `KEPUBLISHER_SECURITY_AUTH_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:153` |
+| `ELG_SEND_LETTER_JOIN_GUILD_NOT` | `KDBE_ACCEPT_JOIN_GUILD_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1401` |
+| `ELG_TUTORIAL_UPDATE_UNIT_INFO_NOT` | `KEGS_TUTORIAL_UPDATE_UNIT_INFO_NOT` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:182` |
+| `ELG_UPDATE_CHANGE_GUILD_MEMBER_GRADE_NOT` | `KDBE_CHANGE_GUILD_MEMBER_GRADE_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:255` |
+| `ELG_UPDATE_CHANGE_GUILD_MEMBER_MESSAGE_NOT` | `KDBE_CHANGE_GUILD_MEMBER_MESSAGE_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:258` |
+| `ELG_UPDATE_CHANGE_GUILD_MESSAGE_NOT` | `KDBE_CHANGE_GUILD_MESSAGE_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:256` |
+| `ELG_UPDATE_DISBAND_GUILD_NOT` | `KDBE_DISBAND_GUILD_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:259` |
+| `ELG_UPDATE_GUILD_EXP_NOT` | `KDBE_UPDATE_GUILD_EXP_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:267` |
+| `ELG_UPDATE_KICK_GUILD_MEMBER_NOT` | `KDBE_KICK_GUILD_MEMBER_ACK` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:257` |
+| `ELG_USE_COUPON_REQ` | `KEBILL_USE_COUPON_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:434` |
+| `ELG_VERIFY_ACCOUNT_REQ` | `KEPUBLISHER_AUTHENTICATION_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:152` |
+| `ELG_VERIFY_SERVER_CONNECT_ACK` | `KECN_VERIFY_SERVER_CONNECT_ACK` | struct | `KncWX2Server/ChannelServer/ChannelLoginProxy.cpp:50` |
+| `ELG_VERIFY_SERVER_CONNECT_ACK` | `KECN_VERIFY_SERVER_CONNECT_ACK` | struct | `KncWX2Server/GameServer/LoginProxy.cpp:62` |
+| `ELG_VERIFY_SERVER_CONNECT_REQ` | `KECN_VERIFY_SERVER_CONNECT_REQ` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:129` |
+| `ELG_VERIFY_SERVER_CONNECT_REQ` | `KNetAddress` | struct | `KncWX2Server/LoginServer/LoginUser.cpp:131` |
+| `ELG_WEB_POINT_REWARD_INSERT_TO_POST_NOT` | `KDBE_GET_WEB_POINT_REWARD_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1432` |
+| `ELG_WEDDING_HALL_INFO_UPDATE_NOT` | `KDBE_LOAD_WEDDING_HALL_INFO_ACK` | struct | `KncWX2Server/GameServer/GameServer.cpp:1537` |
+| `ELOG_GEN_FIELD_MIDDLE_BOSS_STAT_NOT` | `KFieldBossGenKillStat` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:196` |
+| `ELOG_KILL_FIELD_MIDDLE_BOSS_STAT_NOT` | `KFieldBossGenKillStat` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:197` |
+| `ELOG_STAT_CHARACTER` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:101` |
+| `ELOG_STAT_DISCONNECT_REASON` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:107` |
+| `ELOG_STAT_DISCONNECT_USERFSM` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:106` |
+| `ELOG_STAT_ED` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:97` |
+| `ELOG_STAT_FPS` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:96` |
+| `ELOG_STAT_ITEM_DB` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:232` |
+| `ELOG_STAT_KOG_GAME_PERFORMANCE_DUNGEON` | `KEGS_KOG_GAME_PERFORMANCE_DUNGEON_LOG` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:240` |
+| `ELOG_STAT_KOG_GAME_PERFORMANCE_FIELD` | `KEGS_KOG_GAME_PERFORMANCE_FIELD_LOG` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:239` |
+| `ELOG_STAT_KOG_GAME_PERFORMANCE_PVP` | `KEGS_KOG_GAME_PERFORMANCE_PVP_LOG` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:241` |
+| `ELOG_STAT_KOG_GAME_PERFORMANCE_VILLAGE` | `KEGS_KOG_GAME_PERFORMANCE_VILLAGE_LOG` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:238` |
+| `ELOG_STAT_PVP_MAP` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:95` |
+| `ELOG_STAT_QUEST` | `KStatisticsData` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:98` |
+| `ELOG_STAT_RES_STONE` | `KStatisticsData` | struct | `KncWX2Server/CenterServer/CnLogDBThread.cpp:84` |
+| `ELOG_STAT_SYSTEM_INFO` | `KEGS_SYSTEM_INFO` | struct | `KncWX2Server/GameServer/GSLogDBThread.cpp:237` |
+| `EPM_CHANGE_PARTY_TYPE_REQ` | `KEGS_CHANGE_PARTY_TYPE_REQ` | struct | `KncWX2Server/CenterServer/NewCnParty.cpp:1044` |
+| `EPM_INCREASE_PARTY_FEVER_NOT` | `KERM_INCREASE_PARTY_FEVER_NOT` | struct | `KncWX2Server/CenterServer/NewCnParty.cpp:1029` |
+| `EPM_MAX_PARTY_FEVER_NOT` | `KERM_MAX_PARTY_FEVER_NOT` | struct | `KncWX2Server/CenterServer/NewCnParty.cpp:1032` |
+| `EPM_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT` | `KEGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT` | struct | `KncWX2Server/CenterServer/NewCnParty.cpp:1017` |
+| `EPM_PVP_PARTY_CHANGE_MATCH_INFO_REQ` | `KEGS_PVP_PARTY_CHANGE_MATCH_INFO_REQ` | struct | `KncWX2Server/CenterServer/NewCnParty.cpp:1046` |
+| `EPM_UPDATE_GAME_PLAY_STATUS_NOT` | `KPartyMemberStatus` | struct | `KncWX2Server/CenterServer/NewCnParty.cpp:1060` |
+| `ERM_ADD_ON_STAT_REQ` | `KEGS_ADD_ON_STAT_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:394` |
+| `ERM_ADMIN_BATTLE_FIELD_INCREASE_DANGER_REQ` | `KEGS_ADMIN_BATTLE_FIELD_INCREASE_DANGER_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:405` |
+| `ERM_ADMIN_NPC_UNIT_CREATE_REQ` | `KEGS_ADMIN_NPC_UNIT_CREATE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:646` |
+| `ERM_BAD_ATTITUDE_USER_CHECK_INFO_NOT` | `KEGS_BAD_ATTITUDE_USER_CHECK_INFO_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:661` |
+| `ERM_BAN_USER_REQ` | `KEGS_BAN_USER_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:370` |
+| `ERM_BATTLE_FIELD_GAME_LOADING_REQ` | `KEGS_GAME_LOADING_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:334` |
+| `ERM_BATTLE_FIELD_JOIN_USER_LOAD_COMPLETE_NOT` | `KEGS_BATTLE_FIELD_JOIN_USER_LOAD_COMPLETE_NOT` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:332` |
+| `ERM_BATTLE_FIELD_NPC_DAMAGED_MAP_REQ` | `KEGS_BATTLE_FIELD_NPC_DAMAGED_MAP_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:406` |
+| `ERM_BREAK_PERSONAL_SHOP_REQ` | `KEGS_BREAK_PERSONAL_SHOP_REQ` | struct | `KncWX2Server/CenterServer/PersonalShop.cpp:153` |
+| `ERM_BREAK_TRADE_REQ` | `KEGS_BREAK_TRADE_REQ` | struct | `KncWX2Server/CenterServer/Trade.cpp:127` |
+| `ERM_BUFF_SKILL_INFO_CONVEY_REQ` | `KEGS_BUFF_SKILL_INFO_CONVEY_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:447` |
+| `ERM_CHANGED_PET_INTIMACY_NOT` | `KEGS_CHANGED_PET_INTIMACY_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:439` |
+| `ERM_CHANGED_PET_SATIETY_INTIMACY_NOT` | `KEGS_CHANGED_PET_SATIETY_INTIMACY_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:440` |
+| `ERM_CHANGED_PET_SATIETY_NOT` | `KEGS_CHANGED_PET_SATIETY_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:438` |
+| `ERM_CHANGE_GAME_STAT_INFO_IN_ROOM_NOT` | `KRoomUserInfo` | struct | `KncWX2Server/CenterServer/Room.cpp:490` |
+| `ERM_CHANGE_MAP_REQ` | `KEGS_CHANGE_MAP_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2143` |
+| `ERM_CHANGE_MOTION_REQ` | `KEGS_CHANGE_MOTION_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:377` |
+| `ERM_CHANGE_PITIN_REQ` | `KEGS_CHANGE_PITIN_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:372` |
+| `ERM_CHANGE_PLAY_TIME_LIMIT_REQ` | `KEGS_CHANGE_PLAY_TIME_LIMIT_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:378` |
+| `ERM_CHANGE_PVP_GAME_OPTION_REQ` | `KEGS_CHANGE_PVP_GAME_OPTION_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2147` |
+| `ERM_CHANGE_PVP_ITEM_POS_REQ` | `KEGS_CHANGE_PVP_ITEM_POS_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2169` |
+| `ERM_CHANGE_PVP_ROOM_NAME_REQ` | `KEGS_CHANGE_PVP_ROOM_NAME_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2183` |
+| `ERM_CHANGE_PVP_ROOM_PUBLIC_REQ` | `KEGS_CHANGE_PVP_ROOM_PUBLIC_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2182` |
+| `ERM_CHANGE_READY_REQ` | `KEGS_CHANGE_READY_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:371` |
+| `ERM_CHANGE_ROOM_USER_INFO_NOT` | `KRoomUserInfo` | struct | `KncWX2Server/CenterServer/Room.cpp:414` |
+| `ERM_CHANGE_SLOT_OPEN_REQ` | `KEGS_CHANGE_SLOT_OPEN_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2132` |
+| `ERM_CHANGE_SLOT_OPEN_REQ` | `KEGS_CHANGE_SLOT_OPEN_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:373` |
+| `ERM_CHANGE_SQUARE_USER_INFO_NOT` | `KSquareUserInfo` | struct | `KncWX2Server/CenterServer/Square.cpp:102` |
+| `ERM_CHANGE_TEAM_REQ` | `KEGS_CHANGE_TEAM_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2142` |
+| `ERM_CHANGE_WINNING_NUM_KILL_REQ` | `KEGS_CHANGE_WINNING_NUM_KILL_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2144` |
+| `ERM_CHAT_REQ` | `KEGS_CHAT_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:376` |
+| `ERM_CHAT_REQ` | `KEGS_CHAT_REQ` | struct | `KncWX2Server/CenterServer/Square.cpp:85` |
+| `ERM_CHAT_REQ` | `KEGS_CHAT_REQ` | struct | `KncWX2Server/GameServer/Field.cpp:201` |
+| `ERM_CHECK_EXIST_MONSTER_UID_REQ` | `KEGS_CHECK_EXIST_MONSTER_UID_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:400` |
+| `ERM_CHECK_FOR_REG_PSHOP_AGENCY_ITEM_REQ` | `KDBE_PREPARE_REG_PSHOP_AGENCY_ITEM_REQ` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:391` |
+| `ERM_CHECK_JOIN_PERSONAL_SHOP_REQ` | `KEGS_JOIN_PERSONAL_SHOP_REQ` | struct | `KncWX2Server/CenterServer/Square.cpp:96` |
+| `ERM_CHECK_SELL_ED_ITEM_REQ` | `KEGS_SELL_ED_ITEM_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:636` |
+| `ERM_COMMUNITY_IN_BATTLE_FIELD_REQ` | `KEGS_COMMUNITY_USER_LIST_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:390` |
+| `ERM_CREATE_PVP_ITEM_REQ` | `KEGS_CREATE_PVP_ITEM_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2155` |
+| `ERM_DEFENCE_DUNGEON_WAVE_ID_NOT` | `KEGS_DEFENCE_DUNGEON_WAVE_ID_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:662` |
+| `ERM_DUNGEON_PLAY_INFO_TO_SERVER_NOT` | `KEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:350` |
+| `ERM_DUNGEON_PLAY_INFO_TO_SERVER_NOT` | `KEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:614` |
+| `ERM_DUNGEON_SECRET_STAGE_ENTER_SELECT_NOT` | `KEGS_DUNGEON_SECRET_STAGE_ENTER_SELECT_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:601` |
+| `ERM_DUNGEON_STAGE_LOAD_COMPLETE_REQ` | `KEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:593` |
+| `ERM_DUNGEON_STAGE_LOAD_REQ` | `KEGS_DUNGEON_STAGE_LOAD_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:592` |
+| `ERM_DUNGEON_SUB_STAGE_CLEAR_REQ` | `KEGS_DUNGEON_SUB_STAGE_CLEAR_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:687` |
+| `ERM_DUNGEON_SUB_STAGE_GO_NEXT_REQ` | `KEGS_DUNGEON_SUB_STAGE_GO_NEXT_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:596` |
+| `ERM_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ` | `KEGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:597` |
+| `ERM_DUNGEON_SUB_STAGE_OPEN_REQ` | `KEGS_DUNGEON_SUB_STAGE_OPEN_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:595` |
+| `ERM_END_GAME_REQ` | `KEGS_END_GAME_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:615` |
+| `ERM_END_TC_GAME_REQ` | `KEGS_END_TC_GAME_REQ` | struct | `KncWX2Server/CenterServer/TrainingCenterRoom.cpp:51` |
+| `ERM_ENTER_DEFENCE_DUNGEON_POPUP_REPLY_NOT` | `KEGS_ENTER_DEFENCE_DUNGEON_POPUP_REPLY_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:678` |
+| `ERM_FIELD_UNIT_SYNC_DATA_NOT` | `KEGS_FIELD_UNIT_SYNC_DATA_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:627` |
+| `ERM_FIELD_UNIT_SYNC_DATA_NOT` | `KEGS_FIELD_UNIT_SYNC_DATA_NOT` | struct | `KncWX2Server/GameServer/Field.cpp:195` |
+| `ERM_FIELD_USER_LIST_REQ` | `KEGS_COMMUNITY_USER_LIST_REQ` | struct | `KncWX2Server/GameServer/Field.cpp:212` |
+| `ERM_FORCED_EXIT_VOTE_REQ` | `KEGS_FORCED_EXIT_VOTE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:663` |
+| `ERM_FORCE_RELAY_NOT` | `KEGS_FORCE_RELAY_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:513` |
+| `ERM_GAME_LOADING_REQ` | `KEGS_GAME_LOADING_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:374` |
+| `ERM_GET_ITEM_REQ` | `KEGS_GET_ITEM_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:346` |
+| `ERM_GET_ITEM_REQ` | `KEGS_GET_ITEM_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:609` |
+| `ERM_GET_ITEM_REQ` | `KEGS_GET_ITEM_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2156` |
+| `ERM_GET_UNIT_INFO_ACK` | `KELG_GET_UNIT_INFO_ACK` | struct | `KncWX2Server/CenterServer/Room.cpp:430` |
+| `ERM_INTRUDE_START_REQ` | `KEGS_INTRUDE_START_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2141` |
+| `ERM_JOIN_FIELD_CHANNEL_CHANGE_REQ` | `KERM_JOIN_FIELD_REQ` | struct | `KncWX2Server/GameServer/Field.cpp:191` |
+| `ERM_JOIN_MY_PSHOP_AGENCY_REQ` | `KERM_JOIN_PERSONAL_SHOP_REQ` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:398` |
+| `ERM_LEAVE_BATTLE_FIELD_FOR_CALL_MY_LOVER_REQ` | `KERM_CALL_MY_LOVER_JOIN_BATTLE_FIELD_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:413` |
+| `ERM_LEAVE_BATTLE_FIELD_FOR_DUNGEON_GAME_START_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:338` |
+| `ERM_LEAVE_BATTLE_FIELD_FOR_JOIN_BATTLE_FIELD_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:337` |
+| `ERM_LEAVE_BATTLE_FIELD_FOR_PVP_GAME_START_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:339` |
+| `ERM_LEAVE_PSHOP_AGENCY_REQ` | `KERM_LEAVE_PERSONAL_SHOP_REQ` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:401` |
+| `ERM_LEAVE_ROOM_FOR_ENTER_THE_VILLAGE_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:589` |
+| `ERM_LEAVE_ROOM_FOR_ENTER_THE_VILLAGE_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2122` |
+| `ERM_LEAVE_ROOM_FOR_JOIN_BATTLE_FIELD_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:588` |
+| `ERM_LEAVE_ROOM_FOR_JOIN_BATTLE_FIELD_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2121` |
+| `ERM_LEAVE_ROOM_FOR_WORKINGS_BLOCK_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:420` |
+| `ERM_LEAVE_SQUARE_REQ` | `KEGS_LEAVE_SQUARE_REQ` | struct | `KncWX2Server/CenterServer/Square.cpp:84` |
+| `ERM_LEAVE_TC_ROOM_REQ` | `KERM_LEAVE_ROOM_REQ` | struct | `KncWX2Server/CenterServer/TrainingCenterRoom.cpp:54` |
+| `ERM_LEAVE_WEDDING_HALL_REQ` | `KEGS_LEAVE_WEDDING_HALL_REQ` | struct | `KncWX2Server/CenterServer/WeddingHall.cpp:154` |
+| `ERM_NEXT_RETURN_TO_FIELD_NOT` | `KERM_COMPLETE_RETURN_TO_FIELD_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:458` |
+| `ERM_NPC_UNIT_CREATE_REQ` | `KEGS_NPC_UNIT_CREATE_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:341` |
+| `ERM_NPC_UNIT_CREATE_REQ` | `KEGS_NPC_UNIT_CREATE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:604` |
+| `ERM_NPC_UNIT_CREATE_REQ` | `KEGS_NPC_UNIT_CREATE_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2127` |
+| `ERM_NPC_UNIT_DIE_REQ` | `KEGS_NPC_UNIT_DIE_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:342` |
+| `ERM_NPC_UNIT_DIE_REQ` | `KEGS_NPC_UNIT_DIE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:605` |
+| `ERM_NPC_UNIT_DIE_REQ` | `KEGS_NPC_UNIT_DIE_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2128` |
+| `ERM_OPEN_DUNGEON_ROOM_REQ` | `KERM_OPEN_ROOM_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:569` |
+| `ERM_OPEN_PVP_ROOM_FOR_MATCH_REQ` | `KEGB_OPEN_PVP_ROOM_FOR_MATCH_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2114` |
+| `ERM_OPEN_PVP_ROOM_REQ` | `KERM_OPEN_ROOM_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2111` |
+| `ERM_PICK_UP_FROM_PSHOP_AGENCY_REQ` | `KEGS_PICK_UP_FROM_PSHOP_AGENCY_REQ` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:412` |
+| `ERM_PSHOP_AGENCY_MESSAGE_NOT` | `KEGS_PSHOP_AGENCY_MESSAGE_NOT` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:751` |
+| `ERM_PVP_NPC_UNIT_INFO_TO_SERVER_REQ` | `KEGS_PVP_NPC_UNIT_INFO_TO_SERVER_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2163` |
+| `ERM_PVP_NPC_UNIT_RE_BIRTH_POS_REQ` | `KEGS_PVP_NPC_UNIT_RE_BIRTH_POS_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2162` |
+| `ERM_PVP_REMATCH_REQ` | `KEGS_PVP_REMATCH_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2178` |
+| `ERM_REG_PSHOP_AGENCY_ITEM_REQ` | `KERM_REG_PERSONAL_SHOP_ITEM_REQ` | struct | `KncWX2Server/LoginServer/PersonalShopAgency.cpp:395` |
+| `ERM_RELATIONSHIP_EFFECT_NOT` | `KEGS_RELATIONSHIP_EFFECT_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:502` |
+| `ERM_RELATIONSHIP_EFFECT_NOT` | `KEGS_RELATIONSHIP_EFFECT_NOT` | struct | `KncWX2Server/GameServer/Field.cpp:241` |
+| `ERM_REPAIR_ITEM_NOT` | `KEGS_REPAIR_ITEM_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:396` |
+| `ERM_RESTORE_SPIRIT_NOT` | `KEGS_RESTORE_SPIRIT_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:407` |
+| `ERM_RESULT_SUCCESS_REQ` | `KEGS_RESULT_SUCCESS_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:388` |
+| `ERM_RESURRECT_TO_CONTINUE_DUNGEON_REQ` | `KEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:355` |
+| `ERM_RESURRECT_TO_CONTINUE_DUNGEON_REQ` | `KEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:620` |
+| `ERM_SEARCH_UNIT_REQ` | `KELG_SEARCH_UNIT_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:429` |
+| `ERM_SECRET_STAGE_LOAD_REQ` | `KEGS_SECRET_STAGE_LOAD_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:688` |
+| `ERM_SET_TC_REMAINING_TIME_REQ` | `KEGS_SET_TC_REMAINING_TIME_REQ` | struct | `KncWX2Server/CenterServer/TrainingCenterRoom.cpp:52` |
+| `ERM_SET_UNIT_INFO_NOT` | `KRoomUserInfo` | struct | `KncWX2Server/CenterServer/Room.cpp:380` |
+| `ERM_SINGLE_OPEN_DUNGEON_ROOM_REQ` | `KERM_OPEN_ROOM_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:577` |
+| `ERM_SQUARE_UNIT_SYNC_DATA_REQ` | `KEGS_SQUARE_UNIT_SYNC_DATA_REQ` | struct | `KncWX2Server/CenterServer/Square.cpp:83` |
+| `ERM_SQUARE_UNIT_SYNC_DATA_REQ` | `KEGS_SQUARE_UNIT_SYNC_DATA_REQ` | struct | `KncWX2Server/CenterServer/WeddingHall.cpp:158` |
+| `ERM_START_WEDDING_ASK_NOT` | `KEGS_START_WEDDING_ASK_ACK` | struct | `KncWX2Server/CenterServer/WeddingHall.cpp:156` |
+| `ERM_STATE_CHANGE_RESULT_REQ` | `KEGS_STATE_CHANGE_RESULT_REQ` | struct | `KncWX2Server/CenterServer/Room.cpp:375` |
+| `ERM_STOP_DUNGEON_CONTINUE_TIME_REQ` | `KEGS_STOP_DUNGEON_CONTINUE_TIME_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:358` |
+| `ERM_STOP_DUNGEON_CONTINUE_TIME_REQ` | `KEGS_STOP_DUNGEON_CONTINUE_TIME_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:625` |
+| `ERM_SUMMON_RIDING_PET_NOT` | `KEGS_SUMMON_RIDING_PET_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:507` |
+| `ERM_SUMMON_RIDING_PET_NOT` | `KEGS_SUMMON_RIDING_PET_NOT` | struct | `KncWX2Server/GameServer/Field.cpp:247` |
+| `ERM_SYNC_BATTLE_FIELD_DAMAGED_MAP_NOT` | `KEGS_SYNC_BATTLE_FIELD_DAMAGED_MAP_NOT` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:407` |
+| `ERM_UDP_CHECK_KICK_USER_NOT` | `KEGS_UDP_CHECK_KICK_USER_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:651` |
+| `ERM_UDP_CHECK_KICK_USER_NOT` | `KEGS_UDP_CHECK_KICK_USER_NOT` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2174` |
+| `ERM_UDP_PING_SCORE_NOT` | `KEGS_UDP_PING_SCORE_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:479` |
+| `ERM_UNSUMMON_RIDING_PET_NOT` | `KEGS_UNSUMMON_RIDING_PET_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:508` |
+| `ERM_UNSUMMON_RIDING_PET_NOT` | `KEGS_UNSUMMON_RIDING_PET_NOT` | struct | `KncWX2Server/GameServer/Field.cpp:248` |
+| `ERM_UPDATE_BUFF_INFO_IN_ROOM_NOT` | `KEGS_UPDATE_BUFF_INFO_IN_ROOM_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:452` |
+| `ERM_UPDATE_NPC_UNIT_BUFF_INFO_NOT` | `KEGS_UPDATE_NPC_UNIT_BUFF_INFO_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:464` |
+| `ERM_UPDATE_SQUARE_PERSONAL_SHOP_INFO_NOT` | `KSquarePersonalShopInfo` | struct | `KncWX2Server/CenterServer/Square.cpp:95` |
+| `ERM_UPDATE_USER_UNIT_BUFF_INFO_NOT` | `KEGS_UPDATE_USER_UNIT_BUFF_INFO_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:463` |
+| `ERM_USER_UNIT_DIE_REQ` | `KEGS_USER_UNIT_DIE_REQ` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:343` |
+| `ERM_USER_UNIT_DIE_REQ` | `KEGS_USER_UNIT_DIE_REQ` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:606` |
+| `ERM_USER_UNIT_DIE_REQ` | `KEGS_USER_UNIT_DIE_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2135` |
+| `ERM_USER_UNIT_RE_BIRTH_POS_REQ` | `KEGS_USER_UNIT_RE_BIRTH_POS_REQ` | struct | `KncWX2Server/CenterServer/PvPRoom.cpp:2137` |
+| `ERM_USE_QUICK_SLOT_NOT` | `KEGS_USE_QUICK_SLOT_NOT` | struct | `KncWX2Server/CenterServer/BattleFieldRoom.cpp:351` |
+| `ERM_USE_QUICK_SLOT_NOT` | `KEGS_USE_QUICK_SLOT_NOT` | struct | `KncWX2Server/CenterServer/DungeonRoom.cpp:616` |
+| `ERM_USE_SKILL_BUFF_IN_PLAY_NOT` | `KEGS_USE_SKILL_BUFF_IN_PLAY_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:457` |
+| `ERM_VISIT_CASH_SHOP_NOT` | `KEGS_VISIT_CASH_SHOP_NOT` | struct | `KncWX2Server/CenterServer/Room.cpp:474` |
+| `ESR_ORDER_TO_CENTER_SERVER_NOT` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/CenterServer/CnServer.cpp:425` |
+| `ESR_ORDER_TO_GAME_SERVER_NOT` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1442` |
+| `ESR_ORDER_TO_GLOBAL_SERVER_NOT` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GlobalServer/GlobalServer.cpp:533` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_ACK` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/CenterServer/CnRMEventProcess.cpp:127` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_ACK` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/CenterServer/CnServer.cpp:430` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_ACK` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/ChannelServer/ChannelServer.cpp:606` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_ACK` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GameServer/GameServer.cpp:1443` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_ACK` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GlobalServer/GlobalServer.cpp:534` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_ACK` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:727` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/CenterServer/CnScriptRefreshThread.cpp:111` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/ChannelServer/ChannelScriptRefreshThread.cpp:58` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GameServer/GSScriptRefreshThread.cpp:161` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GlobalServer/AutoPartyMakingManager.cpp:439` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GlobalServer/GlobalScriptRefreshThread.cpp:88` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/GlobalServer/MatchMakingManager.cpp:1386` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/LoginServer/LoginScriptRefreshThread.cpp:77` |
+| `ESR_ORDER_TO_REFRESH_MANAGER_REQ` | `KESR_SCRIPT_REFRESH_ORDER_NOT` | struct | `KncWX2Server/LoginServer/LoginServer.cpp:726` |
+
+⇒ 這張表可以直接當成「序列化層」的工單：374 個照抄既有 struct、
+31 個手寫純量、5 個自訂格式。
+
+⚠️ **重複分派 vs 改綁是兩件事**，不要混淆：
+- **改綁**（本節）：同一個 `_CASE` 站點，換型別 ⇒ 序列化問題。
+- **互斥分支**（§7 輪次 21）：同一事件在 `#ifdef/#else` 兩側 ⇒ 編譯期問題。
 
 #### 錯誤 4：**554 個 struct 沒有任何 handler 用到**（嚴重）
 
@@ -930,7 +1459,7 @@ case id: { KSerializer ks; ks.BeginReading( &spEvent_->m_kbuff ); \
 | 封包 schema 工作量 | 1,856 | **1,688 個活的 `DECL_PACKET`** + 259 個活 `DECL_DATA` = **1,947** |
 | 有 handler 的訊息 | — | **1,467**（兩者皆有） |
 | 宣告了但無 handler（僅此路徑） | — | **554**（⚠️ **不代表死訊息**，見 §8.1.6） |
-| struct 型別改綁 | 未提 | **405 處**（必須逐一建表，不能靠命名推測） |
+| struct 型別改綁 | 未提 | **410 處 / 327 個事件**（必須逐一建表，不能靠命名推測；見 §8.1.5.2） |
 
 ⇒ **正確講法**：`1,947` 是「要寫的序列化 schema 數」；
 `1,467` 是「有伺服器 handler 的訊息數」。

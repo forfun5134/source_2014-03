@@ -39,6 +39,7 @@
 | `tools/audit_render_assertions.py` | 載入路徑、technique 落差、`.fx` 清單、render state 陣列 | `09` §3.1.2 |
 | `tools/audit_ifdef_shutdowns.py` | 無路徑訊息按 guard 巨集聚合；`--undef` 印出 37 條關閉清單；`--detail` 列事件明細 | `03` §8.1.7 |
 | `tools/expand_gsuser_workorders.py` | 把 `KGSUser` 的 7 個優先序組展開成完整 EventID 清單（`--count` 摘要、`--group Pn` 單組） | `07` §5A.4.3 |
+| `tools/audit_case_rebinding.py` | `_CASE` 第二引數的型別改綁：逐站點列出，並按 struct／純量／STL 分類（`--kind`、`--check`） | `03` §8.1.5.2 |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -55,6 +56,7 @@ python3 tools/audit_gsuser_subsystems.py          # 約 15 秒
 python3 tools/audit_render_assertions.py          # 約 5 秒
 python3 tools/audit_ifdef_shutdowns.py            # 約 4 秒（--undef / --detail 另有輸出）
 python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --group P1）
+python3 tools/audit_case_rebinding.py             # 約 3 秒（--kind STL / --check）
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**
@@ -70,7 +72,7 @@ python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --grou
 | 1 | `DECL_PACKET` 共 **2,102** 次 | **2,090**（6 個封包標頭，剝註解） | 低 |
 | 2 | 幽靈包 **246** | **245**（59 個 guard 巨集） | 低 |
 | 3 | 「真實封包 struct = **1,856**」 | **1,688 個活 `DECL_PACKET`** + 259 個活 `DECL_DATA` = **1,947** | **高：分母錯，工作量估錯** |
-| 4 | 「EventID ↔ struct 是 1:1」 | **`_CASE` 422 次中有 405 次（96%）改綁到非同名型別** | **高：schema 對照表不能靠命名推** |
+| 4 | 「EventID ↔ struct 是 1:1」 | **`_CASE` 427 站點中有 410 站點改綁到非同名型別**（327 個事件） | **高：schema 對照表不能靠命名推** |
 | 5 | 未提「宣告了但沒接線」 | **554 個 struct 沒有任何 handler** | **高：可優先跳過，但不可刪 ID** |
 | 6 | EventID 槽位 **3,381** / `_ENUM` **3,383** | **槽位 3,384、真實訊息 ID 3,381**（+2 別名不佔槽） | 中：兩者被混用 |
 | 7 | `.dsn` 含明文 PWD **518 / 519** | **519 / 519（全部）**，`NXWeb.dsn` 也有 | 中：安全性論述 |
@@ -141,7 +143,7 @@ python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --grou
 | `DECL_PACKET` 活/死 | 1,688 / 402 | **A** | `tools/count_packets.py` |
 | `DECL_DATA` 活/死 | 259 / 54 | **A** | 同上 |
 | 幽靈 guard 巨集 | 245（59 個） | **A** | 同上 |
-| `_CASE` 型別改綁 | 405 / 422（96.0%） | **A** | `tools/audit_event_coverage.py` |
+| `_CASE` 型別改綁 | 410 / 427 站點（327 事件） | **A** | `tools/audit_case_rebinding.py` |
 | struct + handler 都有 | 1,467 | **A** | 同上 |
 | 有 struct 無 handler（**僅 handler 路徑**） | 554 | **A** | 同上｜⚠️ 不等於「死訊息」，見 §2.5 |
 | 有活路徑的訊息（4 條路徑聯集） | **2,651** | **A** | `tools/audit_message_paths.py` |
@@ -243,7 +245,7 @@ python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --grou
    （例如 `SERV_LOCAL_RANKING_SYSTEM` 是「2013-03-28 政策變更」），
    這在原始碼裡只有零星註解，完整清單需人工考據。
 
-3. **405 處 `_CASE` 型別改綁的完整對照表**
+3. ~~405 處 `_CASE` 型別改綁的完整對照表~~ ✅ 已完成（輪次 22，410 個站點，見 `03` §8.1.5.2）
    ⇒ 工具已能列出，但**每一筆的商業理由**要人工判定
    （例如 `ERM_LEAVE_BATTLE_FIELD_FOR_PVP_GAME_START_REQ` → `KERM_LEAVE_ROOM_REQ`）。
 
