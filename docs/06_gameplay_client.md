@@ -409,30 +409,85 @@ struct DamageData {
 ⇒ **`DamageData` 是「一次攻擊的完整意圖」**，包含傷害、控制、特效、鏡頭震動。
 新架構應保持為一個 immutable 的 `DamageEvent`，由 `DamageSystem` 消費。
 
-### 3.4 命中/閃避公式（`CalcHitDodgePercent`）
+### 3.4 命中/閃避公式（`CalcHitDodgePercent`，`X2DamageManager.cpp:2688-2864`）
+
+**完整邏輯（依原始碼順序，任一早期 return 都會短路後面的分支）**：
 
 ```cpp
-// 命中率 = (100 + 攻擊者額外命中) - 防禦者閃避
-float fDefenderEvadeRate = pDefender->GetAvoidancePercent() + fExtraEvadeRate - 1.0f;
-float fHitRate = fAttackerHitRate - fDefenderEvadeRate;
+float CX2DamageManager::CalcHitDodgePercent( CX2GameUnit* pAttacker, CX2GameUnit* pDefender )
+{
+    if( NULL == pAttacker ) return 1.f;            // ①
+    if( NULL == pDefender ) return 1.f;
 
-// 各職業技能加成（例：Chung Deadly Chaser 的 SA_ACCURACY_PERCENT_ABS）
-if (attackerClass == UC_CHUNG_DEADLY_CHASER) {
-    fHitRate += skillTemplet->GetSkillAbilityValue(SA_ACCURACY_PERCENT_ABS, skillLevel);
-}
+#ifdef NOMISS_REVENGE                              // ② 反擊/反射視窗 → 必中
+    if( pDefender->GetGameUnitType() == GUT_USER ) {
+        const FrameData& fd = pUser->GetNowFrameData();
+        if( fd.stateParam.fRevengeStartTime     < animTime && animTime < fd.stateParam.fRevengeEndTime
+            && fd.unitCondition.bAttackerFront )      return 1.f;
+        if( fd.stateParam.fReflexMagicStartTime < animTime && animTime < fd.stateParam.fReflexMagicEndTime
+            && fd.unitCondition.bAttackerFront )      return 1.f;
+    }
+#endif
 
-// 判定
-if (pDefender->GetRandomFloat(CKTDXRandomNumbers::SRO_HIT_DODGE) > fHitPercent) {
-    bMiss = true;
+#ifdef SERV_ARA_CHANGE_CLASS_SECOND                // ③ 亞拉反射魔法 buff → 必中
+    if( false == pDefender->GetVecReflectMagicByBuffPtr().empty() ) return 1.f;
+#endif
+
+    // ④ 攻擊者是 NPC 時，防禦者可能有「對該 NPC」的額外閃避（SMA）
+    float fExtraEvadeRate = 0.f;
+    if( pAttacker->GetGameUnitType() == GUT_NPC )
+        fExtraEvadeRate = pDefender->GetEvadeUpPerBySMA( pGUNPC->GetNPCTemplet().m_nNPCUnitID );
+
+    // ⑤ 基礎式
+    float fAttackerHitRate = 1.f;
+    fAttackerHitRate *= pAttacker->GetAccuracyPercent();
+#ifdef NEW_SKILL_2010_11
+    fAttackerHitRate *= pAttacker->GetAttackRateByAbnormalityBlind();   // EDT_BLIND
+#endif
+
+    // ⑥ ★ 兩邊都是「以 1.0 為基準的倍率」，不是 0~100 的百分比
+    float fDefenderEvadeRate = pDefender->GetAvoidancePercent() + fExtraEvadeRate - 1.0f;
+    float fHitRate = fAttackerHitRate - fDefenderEvadeRate;
+
+    // ⑦ 職業被動加成
+    //    Chung Deadly Chaser : SI_P_CDC_ACCURATE_MARKMANSHIP → SA_ACCURACY_PERCENT_ABS
+    //    Raven Blade Master  : SI_P_RST_EXQUISITE_SWORDMANSHIP
+    //    亞拉（NEW_CHARACTER_EL）: pGUUser->GetAddAccuaracyPercent()
+    fHitRate += <技能值 或 0>;
+
+    if( pDefender->GetInvincible() == true )
+        fHitRate = 1.f;                            // ⑧ 無敵 → 1.0（不是 0！）
+
+    return fHitRate;                               // ⑨ ★ 沒有 clamp
 }
 ```
 
-**特殊規則（必須保留）**：
+**判定端**（`X2DamageManager.cpp:1467` 等 8 處）：
 
-1. `NOMISS_REVENGE`：反擊視窗內（`fRevengeStartTime < animTime < fRevengeEndTime` 且 `bAttackerFront`）→ 必定命中。
-2. `RT_ABSORB_MAGIC` / `GetVecReflectMagicByBuffPtr()` 非空 → 必定命中。
-3. `m_bNoMiss`（Raven 技能）→ 強制 100%。
-4. `m_fHpPercentUp > 0 || m_fMpPercentUp > 0`（吸血流派）→ **跳過閃避判定**。
+```cpp
+if ( pDefender->GetRandomFloat( CKTDXRandomNumbers::SRO_HIT_DODGE ) > fHitPercent )
+    bMiss = true;      // 音效/特效走 miss 分支
+```
+
+⇒ **語意是「`fHitRate` 是命中機率，範圍 0~1」**，用 `>`（不是 `>=`）比較。
+
+⚠️ **五個必須保留的細節**：
+
+1. **`GetAvoidancePercent()` 的 1.0 基準**：原始碼註解寫
+   「基本的回避率為 0、但 `Avoidance` 值以 1.0 為基準，所以減 1.0」。
+   ⇒ 兩個 accessor 回傳的都是**倍率**（1.0 = 100%），不是 0~100 的整數。
+   若移植時把 `StatTable` 的整數值直接當百分比，公式會完全錯。
+2. **沒有 clamp**：`fHitRate` 可以 < 0（永遠 miss）或 > 1（永遠命中）。
+   **不要**加 `Math.min(1, Math.max(0, x))`。
+3. **`GetInvincible()` 時是 `1.f`（必中）**，不是 0。
+   無敵的實際效果在**傷害計算階段**被削成 0，不是在命中判定階段。
+4. **`NOMISS_REVENGE`、`SERV_ARA_CHANGE_CLASS_SECOND`、`NEW_SKILL_2010_11`、
+   `UPGRADE_SKILL_SYSTEM_2013`、`NEW_CHARACTER_EL` 皆已啟用**
+   （皆在 `KTDXLIB/Always.h` / `InHouse*.h` 無條件或服務版 `#define`）。
+   ⇒ 這些分支**不是選配**，重寫時必須全部實作。
+5. **隨機源是防禦者的**：`pDefender->GetRandomFloat(SRO_HIT_DODGE)` ——
+   索引 `m_usRandomTableIndex` 是**每個單位各自持有**（`X2GUUser.h:844`，`rand()%32000` 初始化後由伺服器同步）。
+   ⇒ 同一場戰鬥中，不同防禦者用不同的隨機子流；這是 PvP 可重現性的關鍵。
 
 ### 3.5 附加傷害（`ExtraDamageData::GetCalcPerDamage`）
 
@@ -448,21 +503,51 @@ if (pDefender->GetRandomFloat(CKTDXRandomNumbers::SRO_HIT_DODGE) > fHitPercent) 
 接著依等級縮放：
 
 ```cpp
-if (m_iLevel < 0) return m_DamagePerSec;          // 固定值
-int iLevel = (m_iLevel == 0) ? (unitLevel + m_iAddLevel) : m_iLevel;
-iLevel -= 1;
-if (iLevel < 0) return m_DamagePerSec;
+float fPerDamage = 0.f;
+int iLevel = m_iLevel;
 
-// PvP 自由/正式/錦標賽：不縮放
-// PvP 其他頻道：每級 +2%（iLevel × 0.1 倍）
-// 副本：每級 +20%
-fPerDamage = fPerDamage + fPerDamage * 0.2f * (PvP ? iLevel * 0.1f : iLevel);
+if (m_iLevel < 0)                 return m_DamagePerSec;   // ① 固定值（時間型 DoT）
+if (m_iLevel == 0) { iLevel = iUnitLevel + m_iAddLevel; }  // ② 0 = 「跟隨施術者等級」
+iLevel -= 1;                                               // ③ ★ 先減 1
+if (iLevel < 0)                   return m_DamagePerSec;
 
-// 抗性
-fPerDamage *= (1.f - fResist / CX2EnchantItem::EAR_MAX_VALUE);
+switch (m_ExtraDamageType) {                               // ④ 只有 4 種有基礎值
+    case EDT_POISON:    fPerDamage = 80.f;  break;
+    case EDT_FIRE:      fPerDamage = 145.f; break;
+    case EDT_COLD:      fPerDamage = 60.f;  break;
+    case EDT_LEG_WOUND: fPerDamage = 82.f;  break;
+    // ★ 其餘 111 種 EDT_* 都是 fPerDamage = 0（見下）
+}
+
+if (g_pX2Game->GetGameType() == CX2Game::GT_PVP) {
+    if (pvpChannelClass == PCC_FREE || PCC_PLAY || PCC_TOURNAMENT) {
+        /* 自由/正式/錦標賽：不縮放（iLevel 等效為 0） */
+    } else {
+        // 其他 PvP 頻道：iLevel 乘 0.1
+        fPerDamage = fPerDamage + fPerDamage * 0.2f * (iLevel * 0.1f);
+    }
+} else {
+    // 副本：每級 +20%
+    fPerDamage = fPerDamage + fPerDamage * 0.2f * iLevel;
+}
+
+fPerDamage *= (1.f - (fResist / CX2EnchantItem::EAR_MAX_VALUE));   // ⑤ 抗性
+return fPerDamage;
 ```
 
-⇒ **三個常數分支**（PvP 正式 / PvP 非正式 / 副本）× **四個基礎值**，必須逐一保留。
+⚠️ **五個必須保留的細節**：
+
+1. **`iLevel -= 1` 在縮放之前**：Lv.1 的 DoT ⇒ `iLevel = 0` ⇒ **不加成**。
+   換算成公式是 `fPerDamage * (1 + 0.2 * (level - 1))`。
+2. **只有 4 種 `EDT_*` 有基礎值**（`EDT_POISON` / `EDT_FIRE` / `EDT_COLD` / `EDT_LEG_WOUND`）。
+   其餘 111 種走 `switch` 的「無 case」⇒ `fPerDamage` 維持 **0**，
+   最終傷害 = `0 * (1 + 0.2*level) * 抗性 = 0`。
+   ⇒ 這些型別的效果**不是**用傷害體現（是 buff/debuff 行為），重寫時不要「補上」猜測值。
+3. **PvP 有三個頻道不縮放**（`PCC_FREE` / `PCC_PLAY` / `PCC_TOURNAMENT`），但**仍會乘抗性**。
+4. **`m_iLevel == 0` 的語意是「動態跟隨施術者等級」**，不是「等級 1」。
+5. **`EAR_MAX_VALUE = 500`**（`X2EnchantItem.h:81`，`CX2EnchantItem` 的列舉常數）。
+   ⇒ 抗性公式是 `1 - resist/500`，**線性**（抗性 250 ⇒ 減傷 50%；抗性 500 ⇒ 免疫）。
+   抗性值來自 `AttribEnchantTable.lua`，**上限就是 500**（不是 100 或 1000）。
 
 ### 3.6 萬用劍系統（`ELS_WAY_OF_SWORD`，Elsword 專屬）
 
