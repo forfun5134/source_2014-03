@@ -64,16 +64,31 @@ enum ENUM_SERVER_EVENT_ID {
 
 | 邊界 | 值 | 說明 |
 |---|---|---|
-| `E_HEART_BEAT` | 0 | |
-| `E_SYSTEM_EVENT_ID_END` | **20** | 系統真實 ID 0 … 19（20 個） |
-| `E_CLIENT_EVENT_ID_BEGIN` | 20 | 別名（與上同值，不佔新槽） |
+| `E_HEART_BEAT` | 0 | 系統第 1 個 |
+| `E_SYSTEM_EVENT_ID_END` | **20** | 系統 `_ENUM` 共 **21** 行；真實訊息 ID 0 … 19（**20 個**） |
+| `E_CLIENT_EVENT_ID_BEGIN` | 20 | `Event.h:18` 的**純別名**（不佔新槽） |
 | 客戶端第一行 `EGS_GOOD_JOB_1_REQ` | 21 | |
-| `EGS_CLIENT_EVENT_ID_END` | **1,322** | 客戶端真實 ID 21 … 1,321（**1,301 個**） |
-| `E_SERVER_EVENT_ID_BEGIN` | 1,322 | 別名 |
+| `EGS_CLIENT_EVENT_ID_END` | **1,322** | 客戶端 `_ENUM` 共 **1,153** 行；真實訊息 ID 21 … 1,321（**1,301 個含哨兵 ⇒ 真實 1,152**） |
+| `E_SERVER_EVENT_ID_BEGIN` | 1,322 | `Event.h:22` 的**純別名**（不佔新槽） |
 | 伺服器第一行 `DBE_SERVER_ON_REQ` | 1,323 | |
-| `EVENT_EVENTID_SENTINEL` | **3,383** | 伺服器真實 ID 1,323 … 3,382（**2,060 個**） |
+| `EVENT_EVENTID_SENTINEL` | **3,383** | 伺服器 `_ENUM` 共 **1,735** 行；真實訊息 ID 1,323 … 3,382（**1,734 個**） |
 
-**真實訊息 ID 合計 = 20 + 1,301 + 2,060 = 3,381；最高哨兵值 3,383。**
+**正確的算式**（`tools/expand_eventid.py` 可重跑複驗）：
+
+| 段 | 值域 | `_ENUM` 行數 | 真實訊息 ID |
+|---|---|---|---|
+| system | 0 … 20 | 21（含 `E_SYSTEM_EVENT_ID_END`） | **20** |
+| client | 21 … 1,322 | 1,153（含 `EGS_CLIENT_EVENT_ID_END`） | **1,152** |
+| server | 1,323 … 3,383 | 1,735（含 `EVENT_EVENTID_SENTINEL`） | **1,734** |
+| **合計** | 0 … 3,383 | **3,384 個槽位** | **3,381** |
+
+⇒ **3,384（槽位）− 3 個哨兵 = 3,381（真實訊息 ID）。**
+⇒ 另有 **2 個 `Event.h` 的純別名**（`E_CLIENT_EVENT_ID_BEGIN` / `E_SERVER_EVENT_ID_BEGIN`）
+   與前一段哨兵同值，**不佔新槽**，不計入任何一方。
+
+⚠️ **輪次 15 稽核**：本節先前把「段的長度」寫成 1,301 / 2,060（那是**扣掉哨兵的區間長度**），
+   卻又在合計式裡當成 `_ENUM` 行數相加，導致「3,383 槽 / 3,381 真實」的兩個數字
+   在文件各處混用。**現在統一：槽位 = 3,384、真實訊息 ID = 3,381。**
 
 **抽查驗證值**（可用來驗證任何重新展開是否正確）：
 
@@ -744,26 +759,26 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 
 | 項目 | 舊系統 | 新系統 |
 |---|---|---|
-| EventID 槽位 | **3,381**（+2 別名 +1 哨兵） | 3,381 個常數，須凍結 |
-| 其中「幽靈包」（有 ID 無 struct） | **246** | 保留空槽 + 標記「已知無效」 |
-| 真實封包 struct | **1,856**（含 17 組 `#ifdef` 分歧要人工判定） | 1,856 個 schema |
+| EventID 槽位 | **3,384**（3 哨兵 + 2 別名；真實訊息 ID 3,381） | 3,384 個常數，須凍結 |
+| 其中「幽靈包」（有 ID 無 struct） | **245** | 保留空槽 + 標記「已知無效」 |
+| 序列化 schema 總量 | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`；見 §8.1.5） | 1,947 個 schema |
 | `typedef` 別名訊息 | **415**（指向 191 種型別，`KPacketOK` 佔 142） | 共用 schema + 別名表 |
 | `DECL_DATA` 純巢狀結構 | **286** | 共用 schema |
-| `SERIALIZE_DEFINE_PUT` 實作 | **2,385** 支（≈ 4,770 個 Put/Get 函式） | 由 schema 自動產生 |
+| `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（≈ 4,806 個 Put/Get 函式） | 由 schema 自動產生 |
 | Stored procedure 呼叫點 | 1,194 | 對應 repository 方法 |
 | 錯誤碼 | 1,406（TW） | 1,406 + 6 語系字串 |
 
-**樂觀估計**：schema 化後，2,385 支手寫序列化函式變成**零手寫**，
+**樂觀估計**：schema 化後，2,403 支手寫序列化函式變成**零手寫**，
 是整個重寫最大的效率來源。
 
-**但「自動產生」有個陷阱**：那 17 組「同檔兩份 `DECL_PACKET`」與 246 個幽靈包
+**但「自動產生」有個陷阱**：那 17 組「同檔兩份 `DECL_PACKET`」與 245 個幽靈包
 **必須先人工判定**，否則產生器會挑錯那一份。建議的自動化流程：
 
 1. 用真正的 preprocessor（clang `-E` 或本卷附的模擬器）展開 `ServerDefine.h`
-2. 展開三個 `EventID_*.h` → 得到 3,381 筆 `(name, id, 來源行號)`
+2. 展開三個 `EventID_*.h` → 得到 3,384 筆 `(name, id, 來源行號)`
 3. 展開六個 `*Packet*.h` → 得到 `(struct, 欄位, 來源行號, guard 狀態)`
 4. 對撞 `.cpp` 的 `SERIALIZE_DEFINE_PUT` → 驗證「每支 `PutInto` 都吃的到對的 struct」
-5. **人工複核**：17 組分歧 + 246 個幽靈 + 415 個 `typedef`
+5. **人工複核**：17 組分歧 + 245 個幽靈 + 415 個 `typedef`
 
 ⇒ **第 2 步與第 3 步務必輸出「來源行號」**，這樣 upstream 改一行就能 diff 出位移。
 
@@ -813,12 +828,12 @@ DECL_PACKET( EGS_SELECT_UNIT_ACK )
 第二份（含 `KUnitInfo` 的肥版本）**永遠是死碼**。
 
 **這不只是這一個包。** 用 preprocessor 掃描 6 個封包標頭，
-`DECL_PACKET` 共出現 **2,102** 次，其中：
+`DECL_PACKET` 共出現 **2,102** 次（⚠️ 輪次 15 重測為 **2,090**，見 §8.1.5），其中：
 
 | 分類 | 數量 | 說明 |
 |---|---|---|
-| 在有 `#define` 的條件下會編進去 | **1,856** | 真正存在的結構 |
-| **幽靈（guard 巨集全 repo 從未 `#define`，且未 `//#define`）** | **246** | **struct 永遠不存在** |
+| 在有 `#define` 的條件下會編進去 | **1,688** | 真正存在的 `DECL_PACKET` 結構（§8.1.5 修正） |
+| **幽靈（guard 巨集全 repo 從未 `#define`）** | **245** | **struct 永遠不存在**（§8.1.5 修正） |
 
 幽靈包的成因幾乎都是「`//#define XXX` 被留在 `ServerDefine*.h` 裡」——
 但 guard 是**活的 `#ifdef`**，所以 struct 消失，而 `EventID` 那一行**也是 `//#ifdef` ⇒ ID 還在**。
@@ -842,8 +857,84 @@ DECL_PACKET( EGS_SELECT_UNIT_ACK )
 | **全 repo 從未定義**（10） | `ADD_RENA_SYSTEM`、`EFFECT_TOOL`、`SERV_COUNTRY_IN`、`SERV_DUNGEON_ROOM_USER_CHECK`、`SERV_EVENT_CHUNG_GIVE_ITEM`、`SERV_EVENT_PET_INVENTORY`、`SERV_EVENT_QUEST_CHUNG_PVP_KILL`、`SERV_EVENT_VC`、`SERV_INTEGRATE_THE_CHANNEL_INFO`、`SERV_SOUTH_AMERICA` |
 | **只有 `//#define`**（75） | `SERV_GUILD_FIND_AD`、`SERV_NEXON_COUPON_SYSTEM`、`SERV_COUNTRY_PH/TH/US/BR/CN`、`SERV_RECRUIT_EVENT_BASE`、`SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB`、`SERV_EVENT_COBO_DUNGEON_AND_FIELD`、`SERV_COUPON_EVENT`、`SERV_EVENT_BINGO`、`SERV_ITEM_ACTION_BY_DBTIME_SETTING`、`SERV_JUMPING_CHARACTER`… 等 |
 
-⇒ **重寫時的 schema 數量分母是 1,856，不是 2,102，也不是 3,381。**
-⇒ **但 migration 期間仍必須保留那 246 個 EventID 的「空槽」**（否則 ID 位移）。
+⇒ **重寫時的 schema 數量分母是 1,947，不是 2,090，也不是 3,384。（§8.1.5 修正）**
+⇒ **但 migration 期間仍必須保留那 245 個 EventID 的「空槽」**（否則 ID 位移）。
+
+### 8.1.5 🔴 輪次 15 稽核：本節先前的「幽靈包 / 1,856」論述**不成立**
+
+本節 §8.1 先前用「`DECL_PACKET` 出現次數 − guard 巨集未定義者 = 246 幽靈」推導出
+「真實 struct 1,856」。**輪次 15 用可重跑的工具（`tools/count_packets.py`、
+`tools/audit_event_coverage.py`）重新驗證，發現四個錯誤**：
+
+#### 錯誤 1：幽靈數是 245，不是 246（次要）
+
+用「全 repo（含 `X2Lib/`）是否曾 `#define`」判定，實測 **245**（59 個 guard 巨集）。
+`SERV_GUILD_FIND_AD` 35 / `SERV_NEXON_COUPON_SYSTEM` 20 / `SERV_COUNTRY_PH` 18 這三名不變。
+
+#### 錯誤 2：`DECL_PACKET` 總數是 2,090，不是 2,102（次要）
+
+只算 6 個封包標頭、剝掉註解後：**2,090**（活 1,688 / 死 402）。
+`DECL_DATA` 另有 **313**（活 259 / 死 54）。合計 **2,403**。
+
+#### 錯誤 3：**「1,856」不是「真實封包 struct 數」**（嚴重）
+
+「1,856」只是「活著的 `DECL_PACKET` 行數」。它**不是「有 EventID 的封包數」**，
+因為 **`_CASE` 會把事件改綁到另一個型別**：
+
+```cpp
+// Event.h:140 —— _CASE 的第二個參數就是「要反序列化成哪個型別」
+#define _CASE( id, packet ) \
+case id: { KSerializer ks; ks.BeginReading( &spEvent_->m_kbuff ); \
+           packet kPacket; if( ks.Get( kPacket ) ) ON_##id( ..., kPacket ); } break
+#define CASE( id )  _CASE( id, K##id )      // ← 只有不帶第二參數時才用同名型別
+```
+
+**實測：`_CASE` 共 422 次，其中 405 次（96.0%）把型別改綁成「非同名」型別。**
+
+| 事件前綴 | → 目標型別前綴 | 次數 |
+|---|---|---|
+| `ERM_`（房間／Center） | `KEGS_*`（沿用客戶端封包） | 最多 |
+| `ESR_` | `KESR_*` | 17 |
+| `ERM_` | `UidType`（**純 8 bytes，完全沒有 struct**） | 12 |
+| `DBE_` | `KDBE_*` / `KEGS_*` / `UidType` | 8~10 |
+| `ELOG_` | `KStatistics*` | 9 |
+
+⇒ **所以「EventID ↔ struct」是一對多、多對一的關係，不是 1:1。**
+⇒ **任何「用 EventID 數量估 struct 數量」或反之的推算都會錯。**
+
+#### 錯誤 4：**554 個 struct 沒有任何 handler 用到**（嚴重）
+
+用**完整的 handler 巨集集合**（見下方清單）對 3,384 個 EventID 逐一比對：
+
+| `_IMPL_ON_FUNC` / `IMPL_ON_FUNC` / `IMPL_ON_FUNC_NOPARAM` | 實作 |
+| `_DECL_ON_FUNC` / `DECL_ON_FUNC` / `DECL_ON_FUNC_NOPARAM` | 宣告 |
+| `_EVENT_HANDLER` / `EVENT_HANDLER` / `EVENT_HANDLER_NOPARAM` | 宣告（`GSUser*.h` 用） |
+| `_CASE` / `CASE` / `CASE_NOPARAM` | 分派 |
+
+| 結果 | 數量 |
+|---|---|
+| struct + handler 都有 | **1,467** |
+| **有 struct、無 handler**（宣告了但沒有任何分派／實作） | **554** |
+| 有 handler、無**同名** struct（改綁或別名） | 1,024 |
+| 兩者皆無 | 339 |
+
+⚠️ **陷阱：`EVENT_HANDLER` 在 `GSUserAdminCheat.h:8` 被定義成「空巨集」**
+（為了 Visual Assist），而 `GSUser.h:1932` 又 `#undef` 後重定義成真的宣告。
+⇒ **同一份標頭在不同 include 順序下語意不同**，任何靜態分析都必須先決定「以哪個翻譯單元為準」。
+
+#### 修正後的「分母」建議
+
+| 用途 | **舊寫法（錯）** | **新寫法（可驗證）** |
+|---|---|---|
+| 訊息 ID 映射 | 3,381 | **3,384 個槽位**（含 3 哨兵 + 2 別名；真實訊息 ID 3,381） |
+| 封包 schema 工作量 | 1,856 | **1,688 個活的 `DECL_PACKET`** + 259 個活 `DECL_DATA` = **1,947** |
+| 有 handler 的訊息 | — | **1,467**（兩者皆有） |
+| 宣告了但無 handler | — | **554**（重寫時可先跳過，但**不可刪 ID**） |
+| struct 型別改綁 | 未提 | **405 處**（必須逐一建表，不能靠命名推測） |
+
+⇒ **正確講法**：`1,947` 是「要寫的序列化 schema 數」；
+`1,467` 是「有實際處理邏輯的訊息數」；`554` 是「宣告了但沒接線的型別」。
+**三者不可互相替代。**
 
 ### 8.2 `typedef` 造成的「隱形結構」—— 415 個
 
@@ -873,8 +964,8 @@ typedef float    KEGS_REMAINING_PLAY_TIME_NOT;     // 注意：payload 就是裸
 
 ⇒ **`KPacketOK` 一個型別就吃掉 142 個訊息（佔客戶端 1,301 個的 10.9%）。**
 新實作可以用「無 body 的 ACK」單一型別還原，但要保留 EventID 對應。
-⇒ **正確的訊息型別總數 ≈ 1,856（`DECL_PACKET`）+ 415（`typedef`）= 2,271 個名稱，
-   但本質上只有 1,856 + 191 ≈ 2,047 種不同佈局。**
+⇒ **正確的訊息型別總數 ≈ 1,947（schema）+ 415（`typedef`）= 2,362 個名稱，
+   但本質上只有 1,947 + 191 ≈ 2,138 種不同佈局。（§8.1.5 修正）**
 
 ### 8.3 註解掉的訊息仍在 EventID 中佔位 —— 但機制和你想的不一樣
 
@@ -930,7 +1021,7 @@ break
 
 1. **`_CASE` 內是 `switch` 的 `case`**，所以 `CASE(id)` 只能出現在 `switch(eventID)` 裡。
    EventID 與 struct 名稱**靠 `##` 強制同構** ⇒ 任何 EventID 少了 `K` 同名 struct
-   （= §8.1 那 246 個幽靈包）就**編不過**。
+   （= §8.1 那 245 個幽靈包）就**編不過**。
    ⇒ 這也是為什麼幽靈包一定要連 `CASE()` 一起被 `#ifdef` 掉 —— 二者必須同步。
 2. **反序列化失敗只寫 log，不中斷連線**，而且 `m_kbuff` **不會 `Reset()`**
    （`Reset()` 只在成功分支）。⇒ 失敗後這個 `KEvent` 的 buffer 仍是滿的。
@@ -947,11 +1038,11 @@ break
 
 | 問題 | 數字 | 來源 |
 |---|---|---|
-| 協定上有幾個訊息 ID？ | **3,381** | §1.2.2（preprocessor 展開） |
-| 有幾個**真實存在的封包 struct**？ | **1,856** | §8.1（扣掉 246 個幽靈） |
-| 有幾個**具名訊息型別**？ | **2,271** | 1,856 + 415 個 `typedef`（§8.2） |
-| 有幾份**序列化實作**要搬？ | **2,385** | 全 repo 的 `SERIALIZE_DEFINE_PUT` |
-| 有幾種**不同佈局**？ | **≈ 2,047** | 1,856 + 191 種 `typedef` 目標 |
+| 協定上有幾個訊息 ID？ | **3,381**（槽位 3,384） | §1.2.2（preprocessor 展開） |
+| 有幾個**序列化 schema**？ | **1,947** | §8.1.5（1,688 + 259） |
+| 有幾個**具名訊息型別**？ | **2,362** | 1,947 + 415 個 `typedef`（§8.2，§8.1.5 修正） |
+| 有幾份**序列化實作**要搬？ | **2,403** | `KncWX2Server/` 的 `SERIALIZE_DEFINE_PUT`（活） |
+| 有幾種**不同佈局**？ | **≈ 2,138** | 1,947 + 191 種 `typedef` 目標（§8.1.5 修正） |
 
 #### 8.4.1 `DECL_PACKET` 的展開只有「宣告」
 
@@ -996,7 +1087,7 @@ namespace SerializeHelper {
 
 | 結果 | 數量 | 說明 |
 |---|---|---|
-| 活的 `SERIALIZE_DEFINE_PUT` | **2,385** | ← 序列化實作的真實支數 |
+| 活的 `SERIALIZE_DEFINE_PUT` | **2,403** | ← 序列化實作的真實支數（§8.1.5 修正） |
 | 宣告名稱（去重） | **2,819** | |
 | **有 `PutInto` 但全 repo 找不到宣告** | **2** | `KEGS_PVP_PARTY_SELECT_MY_MAP_REQ`、`KEGS_PVP_PARTY_SELECT_MODE_REQ` —— 兩者的 `SERIALIZE_DEFINE_PUT` 在 `ClientPacket.cpp:10769/10782` **也被 `//` 註解掉了**，是真的死碼 |
 | **有宣告但沒有 `PutInto`** | **437** | 其中 **404 是 `typedef`**（別名到別的型別，本來就不需要自己的實作 —— 正常）、**28 是 `DECL_PACKET`**、**5 是 `DECL_DATA`** |
@@ -1018,7 +1109,7 @@ namespace SerializeHelper {
 
 #### 8.4.5 結論
 
-> **正確的工作量分母是 1,856 個 struct（其中 17 個要檢查 `#ifdef` 分歧），
-> 對應 2,385 支 `PutInto`/`GetFrom` 實作（約 4,770 個函式）。**
+> **正確的工作量分母是 1,947 個 schema（其中 17 組要檢查 `#ifdef` 分歧），
+> 對應 2,403 支 `PutInto`/`GetFrom` 實作（約 4,806 個函式）。**
 >
-> **但 migration 必須保留 3,381 個 EventID 槽位，並對 246 個幽靈包留下「已知空槽」標記。**
+> **但 migration 必須保留 3,384 個 EventID 槽位，並對 245 個幽靈包留下「已知空槽」標記。**

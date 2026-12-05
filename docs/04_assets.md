@@ -9,6 +9,22 @@ Bun 端實作 `KomArchive`（v0.3 讀取器）與各格式解析器，按需解�
 
 ## 1. 資產總覽（來自 `kaze170/Els_HK_2014-03-13`）
 
+> 🔴 **輪次 15 稽核：本節所有資產「數量／總量」都無法在本 repo 內驗證。**
+>
+> 本 repo（`forfun5134/source_2014-03`）是**純原始碼**：實測 `find -iname "*.kom"` = **0 個**，
+> 無任何 `.ogg` / `.avi` / `.tga` / `.ttf`。最大的檔案是 `X2Tool/X2Tool.pdb`（100 MB）、
+> `X2Patcher/directx-apr2007_redist.exe`（51 MB）、`KNCSDK/lib*/KncSecurity*.lib`（32–48 MB）、
+> `DB_Backup/*/Statistics`（46–48 MB）。
+>
+> 因此下表的 **173 個 `.kom` / 3.01 GB / 135 個 `.ogg` … 全部來自另一個 repo**
+> （`kaze170/Els_HK_2014-03-13`，即含 `data/` 的遊戲安裝映像）。
+> ⇒ **重寫時必須把「原始碼 repo」與「資產 repo」當成兩個獨立交付物。**
+> 本卷標「實測」者僅指**格式結構**（可由 `data042.kom` 的 1,964 bytes 樣本驗證），
+> **不指數量與總量**。
+>
+> 本 repo 內可驗證的只有：`X2Main.cpp:776` 的 `KOM_FILE_COUNT = 150`（原始碼常數）、
+> `KGCMassFileManager` / `FileCrypt` / `kom.cpp` 的版本判斷與 header 佈局（§2）。
+
 | 類型 | 數量 | 說明 |
 |---|---|---|
 | `.kom` | **173** | 總量 ≈ 3.01 GB；`data001.kom` … `data150.kom` + `dataINT.kom` + 其他 |

@@ -571,13 +571,13 @@ export function encodeRecord(sa: SecurityAssociation, payload: Uint8Array): Uint
 
 | 項目 | 數量 |
 |---|---|
-| EventID 槽位 | 3,381 |
-| `DECL_PACKET` 行（含 `#ifdef` 兩份） | 2,102 |
-| 其中永遠不會編譯的「幽靈包」 | 246 |
-| **真實封包 struct** | **1,856** |
+| EventID 槽位 / 真實訊息 ID | **3,384 / 3,381** |
+| `DECL_PACKET` 行（含 `#ifdef` 兩份） | **2,090** |
+| 其中永遠不會編譯的「幽靈包」 | **245** |
+| **序列化 schema 總量** | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） |
 | `typedef` 別名訊息 | 415 |
 | `DECL_DATA` 純巢狀結構 | 286 |
-| 活的 `SERIALIZE_DEFINE_PUT` | **2,385** |
+| 活的 `SERIALIZE_DEFINE_PUT` | **2,403** |
 
 > ⚠️ **不要用「標頭檔的 `DECL_PACKET` 行數」估工作量**。
 > `DECL_PACKET(id)` 只產生 `struct K##id` 與兩個**宣告**（`PutInto`/`GetFrom`），

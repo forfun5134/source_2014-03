@@ -88,6 +88,7 @@
 | `08_database.md` | SQL Server schema、SP 對映、遷移策略 |
 | `09_webgpu_client.md` | D3D9 → WebGPU 管線對映、UI、音訊、輸入、效能 |
 | `10_roadmap.md` | 里程碑、Bun workspace 結構、測試策略、風險清單 |
+| `11_audit.md` | **稽核記錄**：每個數字的證據等級（A 可重跑 / B 已抽樣 / C 不可驗證 / D 已推翻）、已推翻的斷言、仍存在的缺口 |
 
 ---
 

@@ -1,0 +1,202 @@
+# 11 — 稽核記錄：哪些數字被驗證過、哪些沒有
+
+> **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
+> 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
+>
+> 最後更新：輪次 15。
+
+---
+
+## 0. 三種證據等級（本卷使用）
+
+| 等級 | 定義 | 可否作為重寫依據 |
+|---|---|---|
+| **A 可重跑** | 有 `tools/` 腳本，任何人都能在 repo 內重跑並得到同一答案 | ✅ 可直接依賴 |
+| **B 已抽樣** | 人工抽驗過樣本，未做全量自動化 | ⚠️ 可用，但抽樣外可能有例外 |
+| **C 不可驗證** | 資料不在本 repo（外部 repo／執行中的系統／光碟） | ❌ 必須先取得資料才能當依據 |
+| **D 已推翻** | 先前寫過，經稽核證明錯誤，已在新版修正 | ❌ 只有歷史價值 |
+
+**核心事實（A 級）**：本 repo `forfun5134/source_2014-03` 是**純原始碼**。
+`find -iname "*.kom"` = **0**；無 `.ogg` / `.avi` / `.tga` / `.ttf`。
+最大的檔案是 `X2Tool/X2Tool.pdb`（100 MB）、`X2Patcher/directx-apr2007_redist.exe`（51 MB）。
+⇒ **所有「資產數量／總量」都是 C 級。**
+
+---
+
+## 1. 可重跑的工具（A 級證據的來源）
+
+| 工具 | 產出 | 對應章節 |
+|---|---|---|
+| `tools/expand_eventid.py` | 3,384 個 EventID 的實際數值（含 include 插入位置與別名） | `03` §1.2.2 |
+| `tools/count_packets.py` | `DECL_PACKET`/`DECL_DATA` 的活/死分佈 | `03` §8.1.5 |
+| `tools/audit_event_coverage.py` | EventID × struct × handler × `_CASE` 改綁的四向對照 | `03` §8.1.5 |
+| `tools/extract_sp_contracts.py` | 483 支活 SP 的呼叫合約（參數數／順序／輸出欄位） | `08` §3.10 |
+
+**重跑方式**（在 repo 根目錄）：
+
+```bash
+python3 tools/expand_eventid.py
+python3 tools/count_packets.py
+python3 tools/audit_event_coverage.py      # 約 20 秒
+python3 tools/extract_sp_contracts.py
+```
+
+⚠️ 這四個工具都**寫死了 TWHK profile**
+（`ServerDefine.h` + `ServerDefine_Global.h` + `ServerDefine_TWHK.h`）。
+換國別要改工具內的 `files` 清單。
+
+---
+
+## 2. 輪次 15 推翻並修正的斷言（D 級 → 已更新）
+
+| # | 先前寫的 | 實測 | 影響 |
+|---|---|---|---|
+| 1 | `DECL_PACKET` 共 **2,102** 次 | **2,090**（6 個封包標頭，剝註解） | 低 |
+| 2 | 幽靈包 **246** | **245**（59 個 guard 巨集） | 低 |
+| 3 | 「真實封包 struct = **1,856**」 | **1,688 個活 `DECL_PACKET`** + 259 個活 `DECL_DATA` = **1,947** | **高：分母錯，工作量估錯** |
+| 4 | 「EventID ↔ struct 是 1:1」 | **`_CASE` 422 次中有 405 次（96%）改綁到非同名型別** | **高：schema 對照表不能靠命名推** |
+| 5 | 未提「宣告了但沒接線」 | **554 個 struct 沒有任何 handler** | **高：可優先跳過，但不可刪 ID** |
+| 6 | EventID 槽位 **3,381** / `_ENUM` **3,383** | **槽位 3,384、真實訊息 ID 3,381**（+2 別名不佔槽） | 中：兩者被混用 |
+| 7 | `.dsn` 含明文 PWD **518 / 519** | **519 / 519（全部）**，`NXWeb.dsn` 也有 | 中：安全性論述 |
+| 8 | 資料庫 **21** 個 | `DATABASE=` 字面值 **22** 種；`ES_BILLING`/`ES_Billing` 同庫 ⇒ 相異 **21** | 低 |
+| 9 | `SERIALIZE_DEFINE_PUT` **2,385** | **2,403**（活，`KncWX2Server/`）／2,503（全 repo .cpp 的型別數） | 中：定義不一致 |
+| 10 | 資產 **173 個 `.kom` / 3.01 GB**（未標來源） | 本 repo **0 個** | **高：必須標為外部 repo** |
+
+---
+
+## 3. 逐項證據等級
+
+### 3.1 協定與封包（`02` / `03`）
+
+| 斷言 | 值 | 等級 | 備註 |
+|---|---|---|---|
+| EventID 槽位數 | 3,384 | **A** | `tools/expand_eventid.py` |
+| 真實訊息 ID | 3,381 | **A** | 同上（扣 3 哨兵） |
+| EventID 抽驗值 | `E_HEART_BEAT`=0、`E_SYSTEM_EVENT_ID_END`=20、`EGS_GOOD_JOB_1_REQ`=21、`EGS_CLIENT_EVENT_ID_END`=1,322、`DBE_SERVER_ON_REQ`=1,323、`EVENT_EVENTID_SENTINEL`=3,383 | **A** | 13 個抽驗值全部重現 |
+| `DECL_PACKET` 活/死 | 1,688 / 402 | **A** | `tools/count_packets.py` |
+| `DECL_DATA` 活/死 | 259 / 54 | **A** | 同上 |
+| 幽靈 guard 巨集 | 245（59 個） | **A** | 同上 |
+| `_CASE` 型別改綁 | 405 / 422（96.0%） | **A** | `tools/audit_event_coverage.py` |
+| struct + handler 都有 | 1,467 | **A** | 同上 |
+| 有 struct 無 handler | 554 | **A** | 同上 |
+| `typedef` 別名訊息數 | 415 | **B** | 未全量重跑 |
+| 同檔兩份 `DECL_PACKET` | 17 組 | **C** | 只有抽驗 `EGS_SELECT_UNIT_ACK` |
+| `MAX_PACKET_SIZE` | 32,768 | **A** | 原始碼常數 |
+| DES/AES 金鑰、SPI 佈局 | 見 `02` §3 | **A** | 原始碼常數 |
+
+### 3.2 資料庫（`08`）
+
+| 斷言 | 值 | 等級 | 備註 |
+|---|---|---|---|
+| `exec dbo.*` 呼叫點 | 2,007 / 1,194 名 / 31 檔 | **A** | grep 可複現 |
+| TWHK 活呼叫點 | 715 / 489 名 | **A** | `tools/extract_sp_contracts.py` |
+| SP 定義覆蓋 | 53 / 489 = 10.8% | **A** | 同上，與檔案比對 |
+| `P_` 定義數 | 0 | **A** | 檔案清單可比對 |
+| SP 參數可反推率 | 98.9%（695/703） | **A** | 同上 |
+| `SERV_ALL_RENEWAL_SP` 只 IN 開 | 是 | **A** | `ServerDefine_IN.h:199` |
+| 交易 API 使用次數 | 0 | **A** | grep 可複現 |
+| DB 執行緒數（TWHK） | GameServer 45 / Channel 23 / Center 25 / Login 25 / Global 8 | **A** | Lua 設定可讀 |
+| `RemoveInvalidMark` 含空格 | 是 | **A** | 原始碼常數 |
+| SQL Server 表數 | 291（DB1 220 + DB2 71） | **A** | `ls` 可複現 |
+| **SP 本體邏輯** | — | **C** | **必須從執行中 DB 匯出（`08` §3.9.6）** |
+| `DB_Backup/*` 內容 | TAPE 映像，不可讀 | **A**（「不可讀」這件事） | |
+
+### 3.3 伺服器執行模型（`07`）
+
+| 斷言 | 值 | 等級 |
+|---|---|---|
+| DB 佇列為管理器共用、無背壓 | 是 | **A** |
+| `KSubThread` 輪詢 1 ms | 是 | **A** |
+| `08S01` 重送同一句 SQL | 是 | **A** |
+| `QUERY_BUFFER_SIZE` | 4,096（只記 log） | **A** |
+| ODBC 字串讀取上限 | 511 wchar | **A** |
+| `GSSimLayer` 15 呼叫／12 生效 | — | **B** |
+| 可執行檔 7 個 | — | **A** |
+
+### 3.4 資產（`04`）
+
+| 斷言 | 值 | 等級 |
+|---|---|---|
+| KOM 檔數 / 總量 / 各類副檔名數量 | 173 / 3.01 GB / … | **C（外部 repo）** |
+| `KOM_FILE_COUNT` | 150 | **A**（`X2Main.cpp:776`） |
+| `HEADEROFFSET` = 72、magic 長度 52 | — | **B** |
+| KOM 版本判斷（v0.3） | — | **B** |
+| `data042.kom` 1,964 bytes / 11 成員 | — | **B**（單一取樣） |
+| `.ess` 條目數 4,774 / 30,585 | — | **C** |
+| `STR_ID_*` 30,536 | — | **B** |
+
+### 3.5 遊戲資料（`05` / `06`）
+
+| 斷言 | 值 | 等級 |
+|---|---|---|
+| `ItemTemplet.xlsm` 14,928×118 | — | **A**（openpyxl 可複現） |
+| `SkillTable` 1,410 列 / 1,412 總列 | **1,410 有 ID**、1,412 含表頭 | **A** |
+| 技能 × 等級 = 141 × 10 | — | **A** |
+| `SKILL_ID` 新 490 / 舊 557，309 名不同 | — | **A** |
+| Excel ID 對舊版 131/141、新版 0/141 | — | **A** |
+| `DropGroup` 27,704 | — | **A** |
+| `SLV_MAX_LEVEL` = 30 vs Excel 10 級 | — | **A** |
+| `HIT_TYPE` 55 / `REACT_TYPE` 24 / `EXTRA_DAMAGE_TYPE` 115 | — | **B** |
+| 客戶端 Lua 913 個 | — | **B** |
+
+### 3.6 客戶端渲染（`09`）
+
+| 斷言 | 值 | 等級 |
+|---|---|---|
+| `RT_END` = 19 | — | **A** |
+| 倉庫 `.fx` 定義 14 techniques | — | **A** |
+| `KTDGManager` 13 presets | — | **B** |
+| 隨機數表 32,000 `USHORT` | — | **A** |
+| **執行期實際載入 `XRenderer.fx`（非 repo 的 `XSkinRenderer.fx`）** | — | **B** |
+
+---
+
+## 4. 仍存在的「已知缺口」（需要外部資料才能補）
+
+依影響排序：
+
+1. **249 個 `P_*` SP 的本體**（`08` §3.9.6）
+   ⇒ 需要執行中的 SQL Server，`sys.sql_modules` 匯出。
+   **這是整個重寫最大的單一未知。**
+
+2. **554 個「有 struct 無 handler」的訊息語意**（`03` §8.1.5）
+   ⇒ 無法從原始碼判斷「這是廢棄的，還是走別條路徑」。
+   建議做法：對照一份真實封包擷取（本 repo **無任何 pcap / 測試向量**）。
+
+3. **405 處 `_CASE` 型別改綁的完整對照表**
+   ⇒ 工具已能列出，但**每一筆的商業理由**要人工判定
+   （例如 `ERM_LEAVE_BATTLE_FIELD_FOR_PVP_GAME_START_REQ` → `KERM_LEAVE_ROOM_REQ`）。
+
+4. **資產格式的「數量」層面**（`04` §1）
+   ⇒ 需要 `kaze170/Els_HK_2014-03` repo 或遊戲安裝映像。
+   格式**結構**已足夠重寫解析器，數量只影響容量規劃。
+
+5. **`.kom` 內部的實際檔案清單**（KOM header 是 XML）
+   ⇒ 同上。
+
+6. **`RemoveInvalidMark` 在真實資料上的影響範圍**
+   ⇒ 需要一份真實 DB dump，才能量化「有多少字串曾被 `*` 汙染」。
+
+---
+
+## 5. 文件自身的已知問題
+
+| 問題 | 狀態 |
+|---|---|
+| `03` §1.2.2 曾把「槽位」與「真實訊息 ID」混用 | ✅ 已於輪次 15 統一 |
+| `03` §8.1 的 1,856 / 246 論述 | ✅ 已於 §8.1.5 標為不成立 |
+| `04` §1 資產數字未標來源 | ✅ 已標為外部 repo（C 級） |
+| `07` §8.1 曾把跨行程呼叫寫成本機呼叫 | ✅ 已於輪次 14 修正 |
+| `07` §8.4 標題「三個 DSN」 | ✅ 已改為 519 個 |
+| `08` §0.1 曾寫 DB2 有 68 張表 | ✅ 已改為 71（合計 291） |
+| `09` 引用 `XSkinRenderer.fx` 的 technique 數 | ⚠️ **B 級**，執行期載入的是 `XRenderer.fx`，兩者可能不同 |
+| `05` 的 `SkillTable` 用「1,412 列」，未區分「1,410 有 ID + 2 表頭」 | ⚠️ 已在 `10` 速查表註明，`05` 正文可再細分 |
+
+---
+
+## 6. 給接手者的三句話
+
+1. **要引用任何數字前，先看本卷 §3 的等級欄。** A 級可直接用，B 級要抽驗，C 級不能用。
+2. **本 repo 沒有資產、沒有資料庫內容、沒有封包擷取。** 這三件事都需要另外取得。
+3. **所有 `#ifdef` 相關結論都以 TWHK profile 為準**（`SERV_COUNTRY_TWHK` +
+   `SERV_RENEWAL_SP` 開、`SERV_ALL_RENEWAL_SP` 關）。換國別結論會變。

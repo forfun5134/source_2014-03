@@ -13,7 +13,7 @@
 | 目標規模 | 約 **65,000 行** TS（伺服器）+ **25,000 行** TS/WGSL（客戶端） |
 | 資產 | 173 個 `.kom`、**3.01 GB** |
 | 資料表 | 100 個 Lua + 216 個 SQL table + 395 個 SP |
-| 協定 | **3,383 個 EventID** 槽、785 個客戶端封包 |
+| 協定 | **3,384 個 EventID** 槽（真實訊息 ID 3,381）、785 個客戶端封包 |
 | 預估工期 | **24 週**（4 人）；**40 週**（2 人） |
 | 第一個可玩里程碑 | **第 8 週**（在魯本村莊走動） |
 
@@ -48,7 +48,7 @@ Phase 6  上線與維運（4 週）
 | 0.3 | KOM 讀取器 | `packages/assets/kom.ts` | 能列出 `data042.kom` 的 11 個成員並解壓 |
 | 0.4 | `.ess` 讀取器 | `packages/assets/ess.ts` | `X2Viewer/General.ess` 的 4,774 條、index 連續 |
 | 0.5 | KOM 索引工具 | `tools/kom-index.ts` | 產生 3 GB 全資產的查詢 JSON |
-| 0.6 | 序號/EventID 產生器 | `tools/gen-eventid.ts` | 產生 3,383 個常數，數值與 C++ 一致 |
+| 0.6 | 序號/EventID 產生器 | `tools/gen-eventid.ts` | 產生 3,384 個常數，數值與 C++ 一致 |
 | 0.7 | 封包結構產生器 | `tools/gen-packets.ts` | 785 個封包的 TS 型別 |
 | 0.8 | 隨機數表移植 | `packages/game/rng.ts` | 32,000 個值與 C++ 逐一相同 |
 | 0.9 | DES 實作 | `packages/crypto/des.ts` | FIPS 81 測試向量通過 |
@@ -332,7 +332,7 @@ test('elsword lv32 vs npc', () => {
                             │
                             ├─ DES 解密/加密（記錄框）
                             ├─ KEvent 反序列化（big-endian + zlib）
-                            ├─ EventID 映射（3,383 個）
+                            ├─ EventID 映射（3,384 個）
                             └─ 心跳/逾時（15s/60s）
 ```
 
@@ -749,7 +749,8 @@ test('data042.kom header', async () => {
 
 ### Day 5
 
-`tools/gen-eventid.ts`：從 `EventID_*.h` 產生 3,383 個常數，並用 C++ 的列舉模擬驗證。
+`tools/gen-eventid.ts`：從 `EventID_*.h` 產生 3,384 個常數，並用 C++ 的列舉模擬驗證
+（Python 版的參考實作已存在：`tools/expand_eventid.py`）。
 
 ### Day 6-7
 
@@ -805,7 +806,7 @@ test('data042.kom header', async () => {
 |---|---|---|
 | `MAX_PACKET_SIZE` | 32768 | `02_protocol.md` |
 | `MAX_FRAME_NUM` | 255（KSM 骨架節點上限） | `09_webgpu_client.md` §5.2 |
-| EventID 槽總數 | 3,383 | `03_packets.md` |
+| EventID 槽總數 | **3,384**（真實訊息 ID 3,381） | `03_packets.md` §1.2.2 |
 | 客戶端封包 | 785（728 `EGS_*`） | `03_packets.md` |
 | 伺服器封包 | 919 | `03_packets.md` |
 | `DECL_DATA` | 286 | `03_packets.md` |
@@ -849,7 +850,7 @@ test('data042.kom header', async () => {
 | 交易 API 使用次數 | **0**（`BeginTrans`/`SQLEndTran`/`SQLSetConnectAttr` 全無）⇒ autocommit | `07_server.md` §8.3.5 |
 | 斷線處理 | `08S01`/`24000` → 重連後**直接重送同一句 SQL**（可能重複執行） | `07_server.md` §8.3.6 |
 | 查詢字串上限 | 4,096 字元，**超過只記 log 仍照送** | `07_server.md` §8.3.7 |
-| 明文 `PWD=` 的 `.dsn` | **518 / 519**（同一組帳密） | `07_server.md` §8.4 |
+| 明文 `PWD=` 的 `.dsn` | **519 / 519（全部）**，同一組帳密 | `07_server.md` §8.4 |
 | 可執行檔 | 7 個（6 伺服器 + `X2`） | `07_server.md` |
 | `exec dbo.*` SP 呼叫點（原始碼） | **2,007**（1,194 個相異名；31 個檔） | `08_database.md` §3.9 |
 | `exec dbo.*` 活呼叫點（**TWHK profile**） | **715**（**489** 個相異名） | `08_database.md` §3.9.3 |
@@ -868,15 +869,21 @@ test('data042.kom header', async () => {
 | SQL Server 表 | **291**（DB1 220 + DB2 71） | `08_database.md` |
 | SP | 395（DB1）+ 132（DB2） | `08_database.md` |
 | SQL 函式 | 21 | `08_database.md` |
-| `.dsn` 檔 | 519 | `08_database.md` |
-| 資料庫 | 21 個 | `08_database.md` |
-| 資產 `.kom` | 173 個 / 3.01 GB | `04_assets.md` |
+| `.dsn` 檔 | 519（**全部**含明文 PWD） | `08_database.md` |
+| 資料庫 | **22 個**（`ES_Billing`/`ES_BILLING` 大小寫不同、實為同一庫） | `08_database.md` §0.2 |
+| 資產 `.kom` | 173 個 / 3.01 GB —— **⚠️ 外部 repo，本 repo 內 0 個** | `04_assets.md` §1 |
 | 客戶端 Lua | **913**（`L"...lua"` 寬字串去重；repo 內 719 個與此無關） | `06_gameplay_client.md` §8 |
 | `.fx` 著色器 | 3 個 / 1,647 行 | `06_gameplay_client.md` |
 | `technique` 數 | 19（程式碼 `RT_END`）；倉庫 `.fx` 僅 14 | `06_gameplay_client.md` |
-| EventID 槽位 | **3,381**（preprocessor 展開，與國別旗標無關） | `03_packets.md` §1.2.2 |
-| 幽靈包（有 EventID 無 struct） | **246** | `03_packets.md` §8.1 |
-| 真實封包 struct | **1,856** | `03_packets.md` §8.4 |
+| EventID 槽位 / 真實訊息 ID | **3,384 / 3,381**（+2 別名不佔槽） | `03_packets.md` §1.2.2 |
+| 幽靈 guard 巨集（struct 永遠不存在） | **245**（59 個 guard） | `03_packets.md` §8.1.5 |
+| `DECL_PACKET` 總數（6 封包標頭） | **2,090**（活 **1,688** / 死 402） | `03_packets.md` §8.1.5 |
+| `DECL_DATA` 總數 | **313**（活 **259** / 死 54） | `03_packets.md` §8.1.5 |
+| 序列化 schema 總量 | **1,947**（1,688 + 259） | `03_packets.md` §8.1.5 |
+| 有 handler 的訊息 | **1,467** | `03_packets.md` §8.1.5 |
+| 有 struct 但無 handler | **554**（可跳過，但不可刪 ID） | `03_packets.md` §8.1.5 |
+| `_CASE` 型別改綁 | **405 / 422 = 96.0%** | `03_packets.md` §8.1.5 |
+| 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |
 | 封包 `typedef` 別名訊息 | **415**（`KPacketOK` 佔 142） | `03_packets.md` §8.2 |
-| `SERIALIZE_DEFINE_PUT` 實作 | **2,385** 支 | `03_packets.md` §8.4.3 |
+| `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（活，`KncWX2Server/`） | `03_packets.md` §8.4.3 |
 | 同檔兩份 `DECL_PACKET`（`#ifdef` 分歧） | **17** 組 | `03_packets.md` §8.4.4 |

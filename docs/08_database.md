@@ -40,7 +40,13 @@ DATABASE=Game02            4
 DATABASE=ScriptDB          1
 ```
 
-⇒ **共 21 個資料庫、519 個 DSN 設定檔**（每個地區 × 環境 × 伺服器組合一個）。
+⇒ **共 22 個 `DATABASE=` 值、519 個 DSN 設定檔**（每個地區 × 環境 × 伺服器組合一個）。
+
+⚠️ **輪次 15 稽核修正**：
+- 上方明細少了 `ChatLog`(1) / `Billing`(1) 兩列（原表只列到 `ScriptDB`）。
+- `ES_BILLING`(48) 與 `ES_Billing`(1) **大小寫不同但是同一個資料庫**
+  （SQL Server 的 `DATABASE=` 值不分大小寫）⇒ **相異資料庫實為 21 個、`DATABASE=` 字面值 22 種。**
+- **519 個 `.dsn` 全部含明文 `PWD=`**（先前誤記為 518，`NXWeb.dsn` 也有）。
 `Game01` / `Game02` / `Game06` / `Game10001` / `Game10002` / `Game101` / `Game102` 是
 **同 schema 的不同「世界」實例**（分服）。
 

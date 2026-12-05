@@ -1059,7 +1059,7 @@ if( wstrQuery.length() > QUERY_BUFFER_SIZE )
 ### 8.4 DSN 與明碼憑證（實測規模遠大於「三條」）
 
 標題原本寫「三個 DSN」，實測是 **519 個 `.dsn` 檔**（見 `08_database.md` §0.2），
-其中 **518 個含明文 `PWD=`**（唯一例外是 `NXWeb.dsn`）。
+其中 **519 個（全部）含明文 `PWD=`**。
 
 典型內容（`GameServer/config/TW/game01_SOLES_INTERNAL.dsn`）：
 
@@ -1075,8 +1075,8 @@ SERVER=192.168.199.137,7752
 PWD=x2akstp!@#$        ← 明文，且全 repo 共用同一組
 ```
 
-⇒ **同一組帳密寫在 518 個檔案裡**（`elsword` / `x2akstp!@#$`），
-   換密碼要改 518 處，實務上等於從不更換。
+⇒ **同一組帳密寫在 519 個檔案裡**（`elsword` / `x2akstp!@#$`），
+   換密碼要改 519 處，實務上等於從不更換。
 ⇒ 這是**必須替換**的項目，且新架構不可再保留 file-DSN 形式。
 
 ⚠️ 另有兩條非 DSN 的路徑（`SERV_DB_CONNECTION_SECURITY`）：
@@ -1096,7 +1096,7 @@ PWD=x2akstp!@#$        ← 明文，且全 repo 共用同一組
 | **無交易（autocommit）** | **明確 `withTransaction()`，一個請求一個交易** | §8.3.5 |
 | **斷線後重送同一句 SQL** | **idempotency key + 明確重試/回滾** | §8.3.6 |
 | SP 位置綁定 | 明確的 `SELECT ... AS col` + 物件映射 | §8.2.1 |
-| file-DSN + 明碼密碼 ×518 | 環境變數 / Secret Manager | §8.4 |
+| file-DSN + 明碼密碼 ×519（全部） | 環境變數 / Secret Manager | §8.4 |
 | 只記「歷史最大耗時」 | Prometheus histogram（事件/SQL/佇列深度） | §8.3.8 |
 
 ⚠️ **最不能照抄的三項**（照抄會直接把舊 bug 帶進新系統）：
@@ -1213,7 +1213,7 @@ gateway  ──┬──► login      （帳號、公會）
                                  └─ 實作：
                                      · DES 記錄框（解/加密）
                                      · KEvent 序列化（big-endian + zlib）
-                                     · EventID 映射（3,381 個槽位 / 2,102 個 DECL_PACKET / 1,856 個實體）
+                                     · EventID 映射（3,384 個槽位 / 2,090 個 DECL_PACKET / 1,947 個 schema）
                                      · 心跳 / 逾時語意
 ```
 
