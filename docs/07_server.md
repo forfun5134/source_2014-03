@@ -308,7 +308,8 @@ public:
      ├─ NetLayer:SetCheckSequenceNum(true)
      ├─ NetLayer:SetPacketAuthFailLimit(100)
      ├─ SimLayer:SetUseKogOTP(true)
-     ├─ SimLayer:SetPublisherBillingConnectType(PBCT_DB)
+     ├─ SimLayer:SetPublisherBillingConnectType(PBCT_UNUSUAL)   ← 見下方勘誤
+     ├─ SimLayer:SetCheckCouponByPublisher(true)
      └─ Server:SetHackShieldHSBFilePath("…\X2.hsb")
 4. DBLayer.Init()（ODBC 連線）
 5. KSimLayer 啟動（新執行緒）
@@ -317,6 +318,28 @@ public:
 8. SetTagVersion()
 9. SetServerReady(true) → OnServerReadyComplete()
 ```
+
+> 🚨 **輪次 55 勘誤：上面第 3 步的 `PBCT_DB` 是錯的，`TW_SERVICE` 實際是 `PBCT_UNUSUAL`。**
+>
+> 逐行核對 `KncWX2Server/GameServer/config/TW/config_gs_TW_SERVICE.lua`：
+>
+> | 行 | 實際內容 |
+> |---|---|
+> | `:6` | `Server:SetUseVersion( VE_SERVICE )` |
+> | `:9` | `Server:SetMailingList( "honnak@kog.co.kr" )` |
+> | `:12` | `Server:SetShutDownWait( 60 * 1000 )` |
+> | `:22` | `Server:SetHackShieldHSBFilePath( "C:\ELS_Server\GameServer\HackShield\X2.hsb" )` |
+> | `:28` | `TRServer:TRWorkerThreadCount( 6 )` |
+> | `:34` | `NetLayer:SetCheckSequenceNum( true )` |
+> | `:35` | `NetLayer:SetPacketAuthFailLimit( 100 )` |
+> | `:38` | `SimLayer:SetUseKogOTP ( true )` |
+> | **`:48`** | **`SimLayer:SetPublisherBillingConnectType( PBCT_UNUSUAL )`** |
+> | **`:49`** | **`SimLayer:SetCheckCouponByPublisher( true )`** |
+>
+> ⇒ 除了 `PBCT_*` 那一項，其餘 7 項完全吻合。
+>
+> ⚠️ **`PBCT_DB` 是 `config_gs_HK_SERVICE.lua` 的值**（R48 在 `05` §12.2 已更正過同一錯誤）。
+> **兩個檔的值不同，不可互抄。** `PBCT_NONE=0 / NORMAL=1 / DB=2 / UNUSUAL=3`。
 
 ### 2.2 關閉順序（`KGSSimLayer::ShutDown`，`GSSimLayer.cpp:1382+`）
 
@@ -558,14 +581,36 @@ protected:
 
 ### 4.3 Proxy 種類（各伺服器間的通訊端）
 
-| Proxy | 方向 | 用途 |
-|---|---|---|
-| `KLoginProxy`（GameServer） | GS → LoginServer | 帳號驗證、踢人、公會查詢 |
-| `KChannelLoginProxy`（ChannelServer） | CS → LoginServer | 同上 |
-| `KCnProxy`（CenterServer） | 各伺服器 → CenterServer | 註冊、跨服事件 |
-| `KGlobalProxy`（GameServer） | GS → GlobalServer | 配對請求 |
-| `KGSProxy`（LoginServer） | LoginServer → GameServer | 使用者進入遊戲、踢人 |
-| `KProxyManager` | 管理所有 Proxy 的集合 | `SiKProxyManager()->Tick()` |
+| Proxy | **定義所在的目錄** | 方向 | 用途 |
+|---|---|---|---|
+| `KLoginProxy` | `GameServer/` ✅ | GS → LoginServer | 帳號驗證、踢人、公會查詢 |
+| `KChannelLoginProxy` | `ChannelServer/` ✅ | CS → LoginServer | 同上 |
+| `KCnProxy` | **`GameServer/`**（不是 CenterServer） | GS → CenterServer | 註冊、跨服事件 |
+| `KGlobalProxy` | `GameServer/` ✅ | GS → GlobalServer | 配對請求 |
+| `KGSProxy` | **`GameClient/`**（不是 LoginServer） | 測試客戶端 → GameServer | 使用者進入遊戲、踢人 |
+| `KProxyManager` | `Common/` ✅ | 管理所有 Proxy 的集合 | `SiKProxyManager()->Tick()` |
+
+> 🚨 **輪次 55 更正：上表原寫 `KCnProxy` 在 CenterServer、`KGSProxy` 在 LoginServer，兩者都錯。**
+>
+> 實測（`ls` 各目錄的 `*Proxy*` + `grep "class KCnProxy\|class KGSProxy"`）：
+>
+> | 目錄 | `*Proxy` 相關檔案 |
+> |---|---|
+> | `GameServer/` | `LoginProxy`、`CnProxy`、`GlobalProxy` ✅ |
+> | `ChannelServer/` | `ChannelLoginProxy` ✅ |
+> | `GameClient/` | `GSProxy` ✅ |
+> | **`CenterServer/`** | **只有 `tbbmalloc_proxy.dll`（Intel TBB，與本節無關）** |
+> | **`LoginServer/`** | **只有 `tbbmalloc_proxy.dll`** |
+>
+> ⇒ **`CenterServer` 與 `LoginServer` 這兩個「被連線的對象」自己沒有 Proxy 類別**，
+> 它們是被動接收端；Proxy 一律在**主動發起方**（GameServer / ChannelServer / GameClient）。
+> `KGSProxy` 屬於 `GameClient`（內部測試客戶端），不是 LoginServer。
+>
+> 🔑 **這個錯誤的來源**：表格第二欄原本寫的是「（某Server）」，語意是
+> 「**這條連線通往哪個伺服器**」還是「**這個類別定義在哪**」？
+> 原文含糊，讀者會理解成後者而錯。已改成明確的「定義所在的目錄」。
+
+**「Proxy」= 一個持久 TCP 連線 + 一套事件路由**。
 
 **「Proxy」= 一個持久 TCP 連線 + 一套事件路由**。
 事件編號就是 `EventID_Server.h` 的 `ERM_*` / `EGB_*` / `EPM_*`（見 `03_packets.md`）。
@@ -1656,10 +1701,25 @@ ImplPfID( KCnUser, PI_CN_USER );   →   const ePerformerID KCnUser::ms_ePfID( P
 | **配對** | `Match`、`MatchFSM`、`MatchUser`、`MatchUserFSM`、`MatchUserManager`、`MatchUserWaitList`、`MatchMakingManager`、`PvpMatchScriptManager` |
 | **自動組隊** | `AutoParty`、`AutoPartyFSM`、`AutoPartyUser`、`AutoPartyUserFSM`、`AutoPartyUserManager`、`AutoPartyUserWaitList`、`AutoPartyMakingManager`、`AutoPartyMakingProcess` |
 | **世界任務** | `WorldMissionManager`、`GlobalMissionManager` |
-| **其他** | `ServerSNManager`、`ServerSNMaker`、`FieldBossManager`、`GlobalUser`、`GlobalUserList`、`GlobalServerCCUManager`、`BlockListManager`、`BlockData` |
+| **其他** | `ServerSNManager`、`FieldBossManager`、`GlobalUser`、`GlobalUserList`、`GlobalServerCCUManager`、`BlockListManager`、`BlockData` |
 | DB | `GlobalAccountDBThread`、`GlobalGameDBThread`、`GlobalLogDBThread`、`GlobalEventDBThread`、`GlobalSMSDBThread` |
 
 ⇒ **GlobalServer = 跨所有伺服器的「配對中心」**：PvP 配對、自動組隊、世界任務。
+
+> 🚨 **輪次 55 更正：上表原本把 `ServerSNMaker` 列在 GlobalServer，這是錯的。**
+>
+> 實測（`ls` + `find -iname '*ServerSN*'`）：
+>
+> | 目錄 | `ServerSNMaker` | `ServerSNManager` |
+> |---|---|---|
+> | `GlobalServer/` | ❌ **不存在** | ✅ `.cpp` + `.h` |
+> | `ChannelServer/` | ✅ `.cpp` + `.h` | ❌ |
+> | `GameServer/` | ✅ `.cpp` + `.h` | ❌ |
+>
+> ⇒ **GlobalServer 只有 `ServerSNManager`**；`ServerSNMaker` 是
+> ChannelServer／GameServer 的產號器（產生序號），而 GlobalServer 是**管理**端。
+> 兩者名稱相近但**分屬不同伺服器** —— 這正是 R45（`CKTDXStringLoader` 死類別）
+> 與 R54（`WayOfSwordConstTable`）那一族「近名檔案」錯誤。
 
 ### 6.6 `GameClient`（內部測試客戶端）
 

@@ -1615,6 +1615,71 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 | `WayOfSwordConstTable` 起於 1334 | ✅ |
 | `X2_STATE` 28 識別字 ↔ 文件「27 值 + 1 共用」 | ✅ 自洽 |
 
+### 3.1u 輪次 55：`07` 伺服器卷覆核 —— 3 項錯誤
+
+#### (a) ✅ 大量吻合（A 級）
+
+| 節 | 斷言 | 實測 |
+|---|---|---|
+| §0.1 | `EServerClass` 六個值（1..6） | `BaseServer.h:78-85` ✅ |
+| §0.2 | `VERSION_ENUM` 四個值 | `BaseServer.h:64-72` ✅ |
+| §0.2 | `VE_OPEN_TEST2` 受 `SERV_KR_OPEN_TEST2_VERSION` 控制 | 該巨集是 `//#define`（`ServerDefine.h:2649`）✅ |
+| §1.1 | `KSimLayer::Run()` 在 `SimLayer.cpp:105` | 逐字吻合（`WaitForSingleObject(...,1)`）✅ |
+| §1.2 | `KSimLayer::Tick()` 在 `:123` | 逐字吻合 ✅ |
+| §1.2 | GameServer 追加 **16 個呼叫點**（14 Tick + 2 定時；7 不編譯 / 9 生效） | `audit_simlayer_ticks.py` 逐項吻合 ✅ |
+| §3.3 | 6 個 FSM 的狀態數：3/9/4/5/5/3 | `_ENUM(S_*)` 計數完全吻合 ✅ |
+| §6.1 | GameServer **149** 個 `.cpp` | `find -maxdepth 1` = 149 ✅（遞迴 152） |
+| §2.2 | `KGSSimLayer::ShutDown` 在 `:1382+` | 實際 `:1383`，到 `:1556` ✅ |
+
+> 📌 §3.3 值得記：我第一次用 `grep -oE "S_[A-Z_]+"` 抓到 `TradeFSM` 有 **6 個**狀態
+> （多一個 `S_DEFENCE`），一度以為文件漏了。**實際上 `S_DEFENCE` 只出現在
+> `//#ifdef SERV_TRADE_DDOS_DEFENCE` 這一行**（`TradeFSMState_def.h:14`），是註解。
+> 改用 `_ENUM( S_* )` 精確計數後是 **5**，**文件正確**。
+
+#### (b) 🚨 錯誤 1：§2.1 的 `PBCT_DB` —— R48 同一錯誤的殘留
+
+§2.1 的啟動流程寫 `SimLayer:SetPublisherBillingConnectType(PBCT_DB)`。
+**`config_gs_TW_SERVICE.lua:48` 實測是 `PBCT_UNUSUAL`**（`:49` 是 `SetCheckCouponByPublisher( true )`）。
+
+> R48 已在 `05` §12.2 更正過**完全相同**的錯誤，但 `07` 這處沒同步。
+> ⇒ **「更正未傳播」是第二次出現**（第一次是 R54 的 `REACT_TYPE`）。
+
+逐行核對 `config_gs_TW_SERVICE.lua` 後，§2.1 列的 8 個設定項**只有 `PBCT_*` 這一項錯**，
+其餘 7 項（`:6,:9,:12,:22,:28,:34,:35,:38`）全部吻合。
+
+#### (c) 🚨 錯誤 2：§6.5 把 `ServerSNMaker` 列在 GlobalServer
+
+| 目錄 | `ServerSNMaker` | `ServerSNManager` |
+|---|---|---|
+| `GlobalServer/` | ❌ **不存在** | ✅ |
+| `ChannelServer/` | ✅ | ❌ |
+| `GameServer/` | ✅ | ❌ |
+
+⇒ GlobalServer 只有 `ServerSNManager`（管理端）；`Maker` 是 ChannelServer/GameServer 的產號器。
+
+#### (d) 🚨 錯誤 3：§4.3 Proxy 表的「歸屬」兩項錯
+
+| Proxy | 原文寫 | 實際 |
+|---|---|---|
+| `KCnProxy` | CenterServer | **`GameServer/`** |
+| `KGSProxy` | LoginServer | **`GameClient/`** |
+
+實測 `CenterServer/` 與 `LoginServer/` 的 `*Proxy*` 檔**只有 `tbbmalloc_proxy.dll`**（Intel TBB，無關）。
+⇒ **被連線的伺服器自己不持有 Proxy**；Proxy 一律在**主動發起方**。
+
+🔑 **錯誤根源**：表格第二欄「（某Server）」語意含糊 ——
+是「這條連線通往哪個伺服器」還是「這個類別定義在哪」？已改成明確的「定義所在的目錄」。
+
+#### (e) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `16 = 14 Tick + 2 定時` ↔ 工具逐項清單 | ✅ |
+| `9 生效 + 7 不編譯 = 16` | ✅ |
+| 6 個 FSM 狀態數 ↔ `_ENUM(S_*)` | ✅ 全部吻合 |
+| `149` ↔ `find -maxdepth 1` | ✅ |
+| `CenterServer`/`LoginServer` 無 Proxy | ✅ 兩處都只有 TBB |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1791,7 +1856,7 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 97 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 100 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1892,6 +1957,9 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 | 95 | `06` §3.3 | `DamageData` 範圍 `872-1522` | **872-1331**；1522 屬 `WayOfSwordConstTable` | 剝註解 + 大括號配對 | 範圍跨到第二個 struct |
 | 96 | `06` §3.3 | 「漏掉的 53 個成員」含 `m_DamageSoundName` | 該成員屬 `WayOfSwordConstTable:1516`，**不在 `DamageData`** | 同上 | `HIT_TYPE_COUNT` 約束來源要改寫 |
 | 97 | `06` §1.1 | `X2Main.cpp:5164-5429`（279 行） | **:5162-5441**（280 行） | `grep -n "switch( stateID )"` | 行號偏移，不影響 21/21 |
+| 98 | `07` §2.1 | `SetPublisherBillingConnectType(PBCT_DB)` | **`PBCT_UNUSUAL`**（`config_gs_TW_SERVICE.lua:48`） | 逐行核對 | R48 同錯誤殘留，**更正未傳播第 2 次** |
+| 99 | `07` §6.5 | `ServerSNMaker` 列在 GlobalServer | 只在 `ChannelServer`/`GameServer`；GlobalServer 只有 `ServerSNManager` | `ls` + `find` | 近名檔案歸屬錯 |
+| 100 | `07` §4.3 | `KCnProxy`→CenterServer、`KGSProxy`→LoginServer | 實際 `GameServer/`、`GameClient/`；兩台「被連線」的伺服器無任何 Proxy | `ls */*Proxy*` | 欄位語意含糊導致誤讀 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
