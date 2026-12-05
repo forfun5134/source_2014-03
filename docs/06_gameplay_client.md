@@ -18,7 +18,7 @@ X2/                 exe 入口（WinMain、D3D 初始化、視窗）
      │   │   └─ CX2GUNPC    怪物/NPC（4,482 行）
      │   ├─ CX2World      場景、地形、光照、粒子
      │   └─ CX2DamageManager 傷害計算
-     └─ CX2UIManager  ~48 個 UI 面板
+     └─ CX2UIManager  34 個 UI_MENU_* 面板
  └─ KTDXLIB/        DX9 引擎層（裝置、GUI、動畫、音效、網路）
 ```
 
@@ -37,7 +37,12 @@ X2/                 exe 入口（WinMain、D3D 初始化、視窗）
 | `X2ServerPacketDef.h` | 2,134 | 封包結構 |
 | `X2Define.h` | 2,045 | 全域常數 |
 
-⇒ **`X2GameUnit.h` 是整個重寫的核心難點**：4,600 行、201 個 virtual、涵蓋移動/攻擊/狀態/碰撞/渲染。
+⇒ **`X2GameUnit.h` 是整個重寫的核心難點**：4,600 行、201 個 `virtual`、涵蓋移動/攻擊/狀態/碰撞/渲染。
+
+> 🔧 **輪次 32 覆核**（`tools/audit_client_scale.py`，64 項中 47 項相符）：
+> 上表 10 個行數、201 個 `virtual` 全部正確。`NUI_*` 由 **1,869 更正為 1,899**
+> （舊值是「未用 CP949 解碼」造成的漏算，見下方陷阱說明）。
+> `enum NPC_UNIT_ID` 本體內也是 1,899 個，差額為 0。
 
 ---
 
@@ -85,8 +90,14 @@ enum X2_STATE {
     只有 `Debug_TW`、`Debug_HK`、`TW_INTERNAL` 等內部組態有）。
   ⇒ 出貨版本**根本看不到 `ELSWORD_NEW_BEGINNING` 這個名字**，必然走 `#else` 分支。
 
-⇒ **列舉有 27 個值、`X2Main.cpp` 的 `switch` 有 21 個 `case`；
+⇒ **`X2_STATE` 列舉原始碼寫了 28 個識別字（`XS_BEGINNING` 與 `XS_SERVER_SELECT`
+共用同一個值 5，所以值是 27 個）；`X2Main.cpp:5162` 的 `switch` 有 21 個 `case`；
 服務版實際可達 20 個場景（`XS_BEGINNING` 的那一個 `case` 被編譯掉）。**
+
+> 🔧 **輪次 32 覆核**（`tools/audit_client_scale.py`）：該 `switch` 區塊 279 行，
+> 21 個 `case XS_*`、21 個 `new CX2State*`，三者一致。
+> ⚠️ 其中 **2 個 `new` 沒寫括號**（`new CX2StateBeginning;`、`new CX2StateServerSelect;`），
+> 用 `new \w+\(` 這種正則會少算成 19 ⇒ 計數器必須容忍 `;`。
 
 > ⚠️ 這也說明 `ADDED_RELATIONSHIP_SYSTEM`（結婚場景 `XS_WEDDING_GAME`）**是啟用的**：
 > 它在 `KTDXLIB/Always.h:1759` 無條件定義（所有組態都會看到），
@@ -379,7 +390,7 @@ if (g_pX2Game->GetWorld()->GetGravityAndSpeedRate() != 1.f) {
 ⇒ **重寫時「打擊音效表」只需要 49 個條目**，不是 55 個 —— 但列舉的**數值**仍要保留 55 個位置，
 否則 `HIT_TYPE_COUNT` 會變小、`m_DamageSoundName[HIT_TYPE_COUNT][HITTED_TYPE_COUNT]` 的陣列會縮小。
 
-### 3.3 `DamageData` 結構（~50 欄位，實測核心）
+### 3.3 `DamageData` 結構（**103 個資料成員** + 7 個函式／巢狀型別，實測核心）
 
 ```cpp
 struct DamageData {
@@ -427,6 +438,34 @@ struct DamageData {
 
 ⇒ **`DamageData` 是「一次攻擊的完整意圖」**，包含傷害、控制、特效、鏡頭震動。
 新架構應保持為一個 immutable 的 `DamageEvent`，由 `DamageSystem` 消費。
+
+> 🔴 **輪次 32 更正：本節標題原寫「~50 欄位」，實測是 103 個資料成員 —— 低估一倍。**
+> 量測口徑（`tools/audit_client_scale.py`）：`struct DamageData` 本體（`X2DamageManager.h:872-1522`）、
+> 深度 0、去掉成員函式與 `#ifdef`/`#else` 兩分支後去重 ⇒ **103**。
+>
+> 上面那段節錄只是「核心」，**不是全部**。文件漏掉的 53 個成員中包含幾個關鍵角色：
+> `m_eDamageTrigger`（`DAMAGE_TRIGGER_TYPE`）、`m_eUsedSkillID`、`m_eFirstAttack`、
+> `m_RelateSkillData`、`m_DPRateType`（`DYNAMO_PARTICLE_RATE_TYPE`）、
+> `m_NaturalForceType`、`m_WayofSwordType`、`m_fPvpRate`、`m_bApplyBackAttack`、
+> `m_iLaserGroupID`、`m_bIsLaughterDamage`、`m_fApplyCriticalDamage`、
+> `m_fAnimationSpeedUp`/`m_fAnimationSpeedUpRate`、`m_bIgnoreStateDefence`、
+> `m_bIgnoreDefence`、`m_bNoMiss`、`m_bNoBuff`、`m_bNoDamage`、`m_ResistType`、
+> `m_bAttackOurTeam`、`m_bApplyMotionOffset`、`m_bLvDamage`、`m_bOnlyAttackBasic`、
+> `m_bRelaxNPCReactionStateCheck`、`m_bCreateEffectSetTraceUnit`、
+> `m_bTraceUnitDieDeleteEffectSet`、`m_bFlipDirOnHit`、`m_bWBackSpeed`、
+> `m_bGuard`、`m_bPenetrate`、`m_iDamageUnitNum`、`m_eDamageAreaType`、
+> `m_vecHitParticleName`、`m_DamageSoundName[HIT_TYPE_COUNT][HITTED_TYPE_COUNT]` 等。
+>
+> ⚠️ **重寫時最容易漏的兩件事**：
+> 1. `m_DamageSoundName` 是**二維陣列成員**，不是指標；它的維度綁死 `HIT_TYPE_COUNT`，
+>    所以 §3.2 才會說「列舉位置不能刪」。
+> 2. 有 **2 組成員是 `#ifdef` 二選一**（`hAttackerEffect`/`pAttackerEffect`、
+>    `pDefenderEffect` 只在 `!X2OPTIMIZE_PARTICLE_AND_ETC_HANDLE`），
+>    改寫時要先決定走哪個分支，不能兩個都保留。
+>
+> 🪤 **量測陷阱（我這次踩到）**：`DamageData` 的成員一堆行尾註解裡有 `{` `}`，
+> 直接對原文做大括號配對會**跨過 struct 結尾**，把後面的 `WayOfSwordConstTable`
+> 也算進來（一度得到 131）。必須先剝註解再配對 ⇒ 103。
 
 ### 3.4 命中/閃避公式（`CalcHitDodgePercent`，`X2DamageManager.cpp:2688-2864`）
 
@@ -783,7 +822,37 @@ void CX2GUAdd::SetEquippedSkillFuncBySkillSlotIndex( SKILL_ID eSkillID_, int iSl
 
 #### 3.8.4 全部 Lua 動作表的規模（實測）
 
-`MakeTableReference` 的字面量表名（`X2Lib/*.cpp`）：
+`MakeTableReference` 的字面量表名（`X2Lib/**/*.cpp`，遞迴）：
+
+> 🔴 **輪次 32 更正：下表幾乎全錯，且「次數」與「唯一表名」混用。** 正確值見表右側。
+
+| 前綴 | 角色 | 文件舊值（錯） | **實測出現次數** | **實測唯一表名** |
+|---|---|---|---|---|
+| `CSI_` | Chung | 391 | **399** | **302** |
+| `LESI_` | Lire / Rena | 289 | **294** | **251** |
+| `ESSI_` | Elsword | 274 | **280** | **241** |
+| `AVSI_` | Arme / VioletMage | 245 | **266** | **225** |
+| `RSI_` | Raven | 243 | **251** | **216** |
+| `ENSI_` | Eve | 229 | **242** | **216** |
+| `ESI_` | EL | 227 | **229** | **183** |
+| `ASI_` | Ara | 201 | **214** | **196** |
+| `ANSI_` | Add | 174 | **179** | **156** |
+| `SI_` | （泛用） | 19 | **19** | **13** |
+| `RVC_` / `RBM_` / `RRF_` / `RWT_` / `ABM_` | Raven 的連段／普攻 | 32/6/5/2/2 | **34/6/5/2/2** | **30/6/5/2/2** |
+| **合計** | | 2,339 / 1,964 | **2,422** | **2,044** |
+
+**舊表的兩個獨立錯誤**：
+
+1. **各列相加 = 2,339**，剛好等於它自己寫的「合計呼叫」，但它同時又宣稱「唯一表名 1,964」
+   —— 同一張表混用兩種單位。實測兩者是 **2,422 次呼叫 / 2,044 個唯一表名**。
+2. **15 個前綴全部偏離，且偏離量不等**（+2 … +21），不是單一系統性偏移
+   ⇒ 無法用「多算了幾行註解」或「只掃了 `X2Lib/*.cpp` 沒遞迴」解釋。
+
+⇒ **正確的陳述**：**2,044 個唯一的 Lua 動作表**，全部**不在 repo 內**
+（`grep -rl "ANSI_" --include=*.lua` = 0 命中）。它們在 `.kom` 內的客戶端腳本裡，
+屬於 **`04` 卷 §7.2 那 913 個之外的「資料型 Lua」**。
+
+原始舊表（保留供對照，**不要引用**）：
 
 | 前綴 | 角色 | 筆數 |
 |---|---|---|
@@ -799,7 +868,7 @@ void CX2GUAdd::SetEquippedSkillFuncBySkillSlotIndex( SKILL_ID eSkillID_, int iSl
 | `RVC_` / `RBM_` / `RRF_` / `RWT_` / `ABM_` | Raven 的連段/普通攻擊 | 32 / 6 / 5 / 2 / 2 |
 | **合計呼叫 / 唯一表名** | | **2,339 / 1,964** |
 
-⇒ **1,964 個唯一的 Lua 動作表**，全部**不在 repo 內**（`grep -rl "ANSI_" --include=*.lua` = 0 命中）。
+⇒ **2,044 個唯一的 Lua 動作表**，全部**不在 repo 內**（`grep -rl "ANSI_" --include=*.lua` = 0 命中）。
 它們在 `.kom` 內的客戶端腳本裡，屬於 **`04` 卷 §7.2 那 913 個之外的「資料型 Lua」**。
 
 #### 3.8.5 ⚠️ Lua 表查不到時**靜默失敗**
@@ -1184,29 +1253,58 @@ WebGPU 必須用 `color: { srcFactor: 'zero', dstFactor: 'zero', operation: 'add
 
 ---
 
-## 7. GUI 系統（`KTDGUI*`，40 個類別）
+## 7. GUI 系統（`KTDGUI*`，20 個標頭 / 22 個 `CKTDGUI*` 類別）
 
-`KTDXLIB/KTDGUI*.h` 有 **40 個** GUI 類別。這是一套**自製的即時模式 GUI**，
-不是 Windows 控制項：
+`KTDXLIB/KTDGUI*` 有 **20 個 `.h` + 20 個 `.cpp`**。這是一套**自製的即時模式 GUI**，
+不是 Windows 控制項。
 
-| 類別 | 用途 |
-|---|---|
-| `CKTDGUIObject` | 基底 |
-| `CKTDGUIDialog` / `CKTDGUIDialogManager` | 對話框 |
-| `CKTDGUIButton` / `CKTDGUICheckBox` / `CKTDGUIRadioButton` | 按鈕 |
-| `CKTDGUIEditBox` | 輸入框 |
-| `CKTDGUIListBox` / `CKTDGUIComboBox` | 清單 |
-| `CKTDGUIScrollBar` | 捲軸 |
-| `CKTDGUITextBox` / `CKTDGUIRichTextBox` | 文字 |
-| `CKTDGUIProgressBar` | 進度條 |
-| `CKTDGUITab` | 分頁 |
-| `CKTDGUIAniButton` | 動畫按鈕 |
-| `CKTDGUIImageBox` | 圖片框 |
-| `CKTDGUISliderBar` | 滑桿 |
-| `CKTDGUIFreeTypeFont` | FreeType 字型 |
+> 🔴 **輪次 32 更正：原文寫「`KTDXLIB/KTDGUI*.h` 有 40 個 GUI 類別」——這句是錯的，有兩個層次的問題。**
+>
+> 1. **「40」是檔案數，不是類別數**：`KTDXLIB/KTDGUI*.h` 只有 **20 個**，
+>    `KTDXLIB/KTDGUI*.cpp` 另有 **20 個**，合計 40 個檔案
+>    （`tools/audit_client_scale.py`）。「40 個檔案」被寫成「40 個類別」。
+> 2. **實際的類別數**：全 `KTDXLIB` 的 `class CKTDGUI*` 唯一 **22 個**；
+>    若連 `KTDGUI*.h` 內的輔助 `struct`（`ListBoxItem`、`UITextureData`…）一起算是 **38 個**。
+>    換句話說「40」不是任何一個自然口徑的類別數。
+>
+> 🔴 **更嚴重：下面這張表格有 8 個類別名在全 repo 出現 0 次**（`grep -rn` 逐個確認）：
+> `CKTDGUIObject`、`CKTDGUITextBox`、`CKTDGUIRichTextBox`、`CKTDGUIProgressBar`、
+> `CKTDGUITab`、`CKTDGUIAniButton`、`CKTDGUIImageBox`、`CKTDGUISliderBar`、`CKTDGUIFreeTypeFont`
+> —— 18 個名字裡只有 9 個真的存在。**重寫時絕對不要照這張表去對應類別。**
+>
+> 實際清單見下方表格（22 個，逐一有標頭出處）。
+
+**實際存在的 22 個 `CKTDGUI*` 類別**（依 `KTDXLIB/KTDGUI*.h` 檔名分組；輪次 32 逐一以 `class`/`struct`
+宣告確認，見 `tools/audit_client_scale.py`）：
+
+| 標頭 | 類別 | 備註 |
+|---|---|---|
+| `KTDGUIControl.h` | `CKTDGUIControl` | 所有控制項的基底（**沒有** `CKTDGUIObject`） |
+| `KTDGUIDialog.h` | `CKTDGUIDialog`、`CKTDGUIDialogHandle` | 對話框本體 + 控制代碼 |
+| `KTDGUIDialogManager.h` | `CKTDGUIDialogManager`、`CKTDGUIDialogManagerAccess` | 管理器 + 存取器 |
+| `KTDGUIButton.h` | `CKTDGUIButton` | 按鈕（**無** `CKTDGUIAniButton`） |
+| `KTDGUICheckBox.h` | `CKTDGUICheckBox` | 勾選框 |
+| `KTDGUIRadioButton.h` | `CKTDGUIRadioButton` | 選項鈕 |
+| `KTDGUIEditBox.h` | `CKTDGUIEditBox` | 輸入框 |
+| `KTDGUIIMEEditBox.h` | `CKTDGUIIMEEditBox` | 中文／韓文輸入法輸入框 |
+| `KTDGUIListBox.h` / `KTDGUIListControl.h` / `KTDGUIControlList.h` | `CKTDGUIListBox`、`CKTDGUIListControl`、`CKTDGUIContolList`（**原文拼字如此，少一個 `r`**） | 清單三兄弟 |
+| `KTDGUIComboBox.h` | `CKTDGUIComboBox` | 下拉選單 |
+| `KTDGUIScrollBar.h` | `CKTDGUIScrollBar` | 捲軸 |
+| `KTDGUISlider.h` | `CKTDGUISlider` | 滑桿（**不是** `CKTDGUISliderBar`） |
+| `KTDGUIStatic.h` | `CKTDGUIStatic` | 靜態文字／圖片（**沒有** `CKTDGUITextBox` / `CKTDGUIRichTextBox`） |
+| `KTDGUIItem.h` | `CKTDGUIItem` | 清單項目 |
+| `KTDGUISlot.h` | `CKTDGUISlot`、`CKTDGUISlotData` | 道具格 |
+| `KTDGUINavigation.h` | `CKTDGUINavigation` | 導覽 |
+| `KTDGUIUniBuffer.h` | `CKTDGUIUniBuffer` | Unicode 字串緩衝 |
+
+⇒ **重寫時的實際工作量比文件原本暗示的小**：沒有 `ProgressBar`、`Tab`、`ImageBox`、
+`AniButton`、`FreeTypeFont` 這些類別 —— 這些「功能」在這個引擎裡是靠在 `CKTDGUIStatic`
+與 `CKTDGUIControl` 上疊狀態實作的（`KTDGUIStatic.h` 內可見）。原文那張表是把
+「該有的 UI 元件」當成「實際存在的類別」寫出來的**推測**，不是原始碼事實。
 
 **UI 定義在 Lua**：`DLG_*.lua`（如 `DLG_Cash_Shop_Mainpage.lua`）描述每個面板的
-控制項位置、尺寸、貼圖、事件。`CX2UIManager` 有 **~48 個 `UI_MENU_*`** 面板：
+控制項位置、尺寸、貼圖、事件。`CX2UIManager` 有 **34 個 `UI_MENU_*`** 面板
+（輪次 32 由「~48」更正；`tools/audit_client_scale.py`，`X2Lib/**/*` 全遞迴）：
 `UI_MENU_INVEN`、`UI_MENU_SKILL`、`UI_MENU_QUEST_NEW`、`UI_MENU_GUILD`、
 `UI_MENU_PERSONAL_SHOP`、`UI_MENU_MANUFACTURE`、`UI_MENU_PET_LIST`、
 `UI_MENU_RANKING_INFO`、`UI_MENU_WEDDING_EVENT_LETTER`…
@@ -1227,8 +1325,24 @@ WebGPU 必須用 `color: { srcFactor: 'zero', dstFactor: 'zero', operation: 'add
 
 ## 8. 客戶端 Lua（913 個檔案）
 
-**實測口徑**：`X2Lib/*.cpp` 中以**寬字串字面值 `L"...lua"`** 出現的 `.lua` 共
-**913 個不同檔名**（不分大小寫）。這才是「客戶端會載入的腳本」的正確數字。
+**實測口徑**：`X2Lib/**/*.cpp`（**遞迴包含 `OnlyGlobal/` 等子目錄**）中以
+**寬字串字面值 `L"...lua"`** 出現的 `.lua` 共 **913 個不同檔名**。這才是
+「客戶端會載入的腳本」的正確數字。
+
+> 🔧 **輪次 32 覆核**（`tools/audit_client_scale.py`）：913 可重現，但**口徑必須寫死**，
+> 否則會得到別的數字。三個必要條件：
+>
+> | 條件 | 913 需要的設定 | 改掉會得到 |
+> |---|---|---|
+> | 掃描範圍 | `X2Lib/**/*.cpp` **遞迴** | 只掃 `X2Lib/*.cpp` ⇒ **913（不變）**，但 `OnlyGlobal/ID/` 等 4 個子目錄檔會漏看 |
+> | 註解 | **不剝除**（`//` 註解掉的行也算） | 剝除後 ⇒ **855**（少 58 個） |
+> | 檔名大小寫 | **區分** | 不區分 ⇒ **918**（多 5 個，同一檔名大小寫不同的版本） |
+>
+> ⚠️ 換句話說**原本的 913 把 58 個「只出現在註解裡」的檔名也算進去了**
+> （例如 `DLG_Post_Box.lua` 只在一行被 `//` 註解掉的 `new CKTDGUIDialog(...)` 裡出現）。
+> 這**不算錯**（那些腳本過去確實存在過），但**必須標明**：真正的「目前會載入」數量是 **855**。
+> 剩餘 853 個檔名（855 − 2 個大小寫重複）才是逐字可用的清單。
+> 文件下方「三個容易搞混的數字」（913/919/719）也需要加上這條。
 
 > ⚠️ 三個容易搞混的數字：
 > * **913** —— `L"...lua"` 寬字串字面值（本節採用）。

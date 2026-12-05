@@ -52,6 +52,7 @@
 | `tools/audit_sp_contracts.py` | 無定義檔 SP 的呼叫契約反推（arity、呼叫點、`--detail`、`--conflict`） | `08` §3.10.8 |
 | `tools/audit_simlayer_ticks.py` | `KGSSimLayer::Tick()` 每個呼叫點的 TWHK 編譯判定（`--md` 輸出表格） | `07` §1.2 |
 | `tools/audit_damage_enums.py` | `HIT_TYPE`/`REACT_TYPE`/`EXTRA_DAMAGE_TYPE` 的宣告值數 vs TWHK 生效值數 | `06` §3.2 |
+| `tools/audit_client_scale.py` | **`06` 全卷 64 項**規模數字的稽核（`06` 的 §0/§1.1/§2.2/§3.2/§3.3/§3.8.4/§7/§8）。含「剝／不剝註解」「區分／不區分大小寫」「遞迴／不遞迴」三軸口徑對照 | `06` 全卷（輪次 32 新增） |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -72,12 +73,11 @@ python3 tools/audit_case_rebinding.py             # 約 3 秒（--kind STL / --c
 python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / --conflict）
 python3 tools/audit_simlayer_ticks.py             # <1 秒（--md）
 python3 tools/audit_damage_enums.py               # <1 秒
+python3 tools/audit_client_scale.py               # 約 5 秒（--strip / --ci / -v）
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**
 （`ServerDefine.h` + `ServerDefine_Global.h` + `ServerDefine_TWHK.h`）。
-換國別要改工具內的 `files` 清單。
-
 換國別要改工具內的 `files` 清單。
 
 ### 1.1 ⚠️ repo 內有 1,780 個版本控制中繼檔（輪次 29 實測）
@@ -306,6 +306,43 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 |---|---|---|---|
 | 17 | 「`KTDGManager` **13 presets**」（`11` §3.6） | 是 **13 個 render state 陣列**，不是 13 個材質預設。且 `09` 卷從未這樣寫——這是**轉述時產生的失真** | **中：語意錯誤，會讓重寫者去找不存在的「材質預設表」** |
 | 18 | 求上述數量的正則 | `KState [a-zA-Z_]*\[\]` 只數到 **7**（`akRSICKTDXDeviceLayer0~5` 名稱結尾是數字）；正確為 `[A-Za-z_][A-Za-z0-9_]*` ⇒ **13**。同一個坑讓全 repo 少算成 **28**（正確 **34**） | **中：方法缺陷，會系統性少算名稱含數字的識別字** |
+
+### 3.7 客戶端遊戲邏輯（`06`，輪次 32 全卷稽核）
+
+工具：`tools/audit_client_scale.py`（64 項，47 項相符 / 17 項不符）。
+
+| 斷言 | 舊值 | **實測** | 等級 | 判定 |
+|---|---|---|---|---|
+| `X2Lib` 前 10 大 header 行數 | — | 10/10 全符 | **A** | ✅ |
+| `X2GameUnit.h` `virtual` 出現次數 | 201 | **201** | **A** | ✅（口徑須用 CP949 解碼，見下） |
+| `X2UnitManager.h` `NUI_*` 唯一 | 1,869 | **1,899** | **A ↑** | ❌ 舊值少 30 |
+| `X2_STATE` 列舉 | 「27 項」 | 原始碼 28 個識別字／27 個值 | **A** | ✅（語意要說清楚） |
+| `switch` 的 `case XS_*` / `new CX2State*` | 21 / 21 | **21 / 21** | **A** | ✅ |
+| `X2State*.h` 檔數 | 32 | **32** | **A** | ✅ |
+| `struct InputData` bool 欄位 | 76（19 鍵 × 4 態） | **76 / 19** | **A** | ✅ |
+| `struct DamageData` 成員數 | 「~50 欄位」 | **103** | **A ↑** | ❌ 低估一倍 |
+| `MakeTableReference` 總呼叫 | 2,339 | **2,422** | **A ↑** | ❌ |
+| `MakeTableReference` 唯一表名 | 1,964 | **2,044** | **A ↑** | ❌ |
+| `L"…lua"` 唯一檔名（不剝註解、區分大小寫） | 913 | **913** | **A** | ✅ 但口徑要寫死 |
+| 同上，**剝除註解** | — | **855** | **A** | 新增口徑：58 個只出現在註解裡 |
+| 同上，**不區分大小寫** | — | **918** | **A** | 新增口徑 |
+| `DLG_*` / `Config*` / 職業表 / 其他 | 681/37/5/190 | **681/37/5/190** | **A** | ✅ |
+| `Config_<REGION>_<ENV>` 矩陣 | 37 | **37** | **A** | ✅（含 `Config_EU.lua` 等不規則命名） |
+| `KTDXLIB/KTDGUI*.h` | 「40 個 GUI 類別」 | **20 個 `.h` / 22 個 `CKTDGUI*` 類別** | **A ↑** | ❌ 檔案數被當類別數 |
+| §7 表格 18 個類別名 | 18 | **只有 9 個存在** | **A ↑** | ❌ **9 個名字全 repo 0 命中** |
+| `UI_MENU_*` 唯一值 | 「~48」 | **36** | **A ↑** | ❌ |
+| `HIT_TYPE` 55（TWHK 49）/ `REACT_TYPE` 23 / `EXTRA_DAMAGE_TYPE` 112 | — | **55/23/112** | **A** | ✅（`audit_damage_enums.py` 覆核一致） |
+| `DAMAGE_TRIGGER_TYPE` 7 | 7 | **7** | **A** | ✅（需扣 `DTT_END` 與 4 個 `#ifdef` 關閉值） |
+
+**最重要的一項（可移植到其他卷）**：
+
+> 🪤 **`\b` 在 CP949 韓文旁會失效。** `X2GameUnit.h` 用 `latin-1` 讀可得到
+> 201 個 `virtual`，但用 `cp949` 讀 + `\bvirtual\b` 只得 **200** ——
+> Python 把韓文音節也算 word 字元，`\b` 因此在「韓文｜virtual」交界不成立。
+> 必須改用 `(?<![A-Za-z0-9_])virtual(?![A-Za-z0-9_])`。
+> 同理，用 `latin-1` 讀韓文檔會讓 `//` 的判斷錯位（`[0x5C,0xB0]` 之類的雙位元組
+> 尾碼吃掉跳脫字元），實測 `NUI_*` 因此少算 30 個。
+> ⇒ **本 repo 的 `.cpp/.h` 一律優先用 `cp949` 解碼**，不要用 `latin-1` 求方便。
 
 ---
 
