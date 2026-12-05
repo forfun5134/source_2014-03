@@ -645,7 +645,7 @@ export function encodeRecord(sa: SecurityAssociation, payload: Uint8Array): Uint
 
 | 項目 | 數量 |
 |---|---|
-| EventID 槽位 / 真實訊息 ID | **3,384 / 3,381** |
+| EventID 槽位 / 真實訊息 ID | **3,386 / 3,383** |
 | `DECL_PACKET` 行（含 `#ifdef` 兩份） | **2,090** |
 | 其中永遠不會編譯的「幽靈包」 | **245** |
 | **序列化 schema 總量** | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） |

@@ -13,7 +13,7 @@
 | 目標規模 | 約 **65,000 行** TS（伺服器）+ **25,000 行** TS/WGSL（客戶端） |
 | 資產 | 173 個 `.kom`、**3.01 GB** |
 | 資料表 | 100 個 Lua + 216 個 SQL table + 395 個 SP |
-| 協定 | **3,384 個 EventID** 槽（真實訊息 ID 3,381）、785 支客戶端序列化實作 |
+| 協定 | **3,386 個 EventID** 槽（真實訊息 ID 3,383）、785 支客戶端序列化實作 |
 | 預估工期 | **24 週**（4 人）；**40 週**（2 人） |
 | 第一個可玩里程碑 | **第 8 週**（在魯本村莊走動） |
 
@@ -48,7 +48,7 @@ Phase 6  上線與維運（4 週）
 | 0.3 | KOM 讀取器 | `packages/assets/kom.ts` | 能列出 `data042.kom` 的 11 個成員並解壓 |
 | 0.4 | `.ess` 讀取器 | `packages/assets/ess.ts` | `X2Viewer/General.ess` 的 4,774 條、index 連續 |
 | 0.5 | KOM 索引工具 | `tools/kom-index.ts` | 產生 3 GB 全資產的查詢 JSON |
-| 0.6 | 序號/EventID 產生器 | `tools/gen-eventid.ts` | 產生 3,384 個常數，數值與 C++ 一致 |
+| 0.6 | 序號/EventID 產生器 | `tools/gen-eventid.ts` | 產生 3,386 個常數，數值與 C++ 一致 |
 | 0.7 | 封包結構產生器 | `tools/gen-packets.ts` | 785 支序列化實作的 TS 型別 |
 | 0.8 | 隨機數表移植 | `packages/game/rng.ts` | 32,000 個值與 C++ 逐一相同 |
 | 0.9 | DES 實作 | `packages/crypto/des.ts` | FIPS 81 測試向量通過 |
@@ -332,7 +332,7 @@ test('elsword lv32 vs npc', () => {
                             │
                             ├─ DES 解密/加密（記錄框）
                             ├─ KEvent 反序列化（big-endian + zlib）
-                            ├─ EventID 映射（3,384 個）
+                            ├─ EventID 映射（3,386 個）
                             └─ 心跳/逾時（15s/60s）
 ```
 
@@ -749,7 +749,7 @@ test('data042.kom header', async () => {
 
 ### Day 5
 
-`tools/gen-eventid.ts`：從 `EventID_*.h` 產生 3,384 個常數，並用 C++ 的列舉模擬驗證
+`tools/gen-eventid.ts`：從 `EventID_*.h` 產生 3,386 個常數，並用 C++ 的列舉模擬驗證
 （Python 版的參考實作已存在：`tools/expand_eventid.py`）。
 
 ### Day 6-7
@@ -806,7 +806,7 @@ test('data042.kom header', async () => {
 |---|---|---|
 | `MAX_PACKET_SIZE` | 32768 | `02_protocol.md` |
 | `MAX_FRAME_NUM` | 255（KSM 骨架節點上限） | `09_webgpu_client.md` §5.2 |
-| EventID 槽總數 | **3,384**（真實訊息 ID 3,381） | `03_packets.md` §1.2.2 |
+| EventID 槽總數 | **3,386**（真實訊息 ID 3,383） | `03_packets.md` §1.2.2 |
 | 客戶端封包 | 785（`SERIALIZE_DEFINE_PUT` 支數，**非** `DECL_PACKET` 數） | `03_packets.md` §8.4 |
 | 伺服器封包 | 919（同上口徑） | `03_packets.md` §8.4 |
 | 共用封包 | 320（同上口徑） | `03_packets.md` §8.4 |
@@ -878,7 +878,7 @@ test('data042.kom header', async () => {
 | 客戶端 Lua | **913**（`L"...lua"` 寬字串去重；repo 內 719 個與此無關） | `06_gameplay_client.md` §8 |
 | `.fx` 著色器 | 3 個 / 1,647 行 | `06_gameplay_client.md` |
 | `technique` 數 | 19（程式碼 `RT_END`）；倉庫 `.fx` 僅 14 | `06_gameplay_client.md` |
-| EventID 槽位 / 真實訊息 ID | **3,384 / 3,381**（+2 別名不佔槽） | `03_packets.md` §1.2.2 |
+| EventID 槽位 / 真實訊息 ID | **3,386 / 3,383**（+2 別名不佔槽） | `03_packets.md` §1.2.2 |
 | 幽靈 guard 巨集（struct 永遠不存在） | **245**（59 個 guard） | `03_packets.md` §8.1.5 |
 | `DECL_PACKET` 總數（6 封包標頭） | **2,090**（活 **1,688** / 死 402） | `03_packets.md` §8.1.5 |
 | `DECL_DATA` 總數 | **313**（活 **259** / 死 54） | `03_packets.md` §8.1.5 |

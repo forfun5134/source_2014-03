@@ -38,7 +38,10 @@ def enum_body(path):
         if m:
             out.extend(enum_body(resolve(m.group(1))))
             continue
-        for em in re.finditer(r'_ENUM\(\s*([A-Za-z_]\w*)\s*(?:=\s*([^)]*))?\)', line):
+        # ⚠️ 輪次 40 修 bug：原 regex 是 `_ENUM\(`，不容許 `_ENUM ( X )` 的空格形式。
+        #      EventID_Client_Global.h 有 2 個這樣寫的（EGS_XTRAP_REQ/ACK），
+        #      漏掉後槽位數會少 2（3,384 vs 正確的 3,386），且 CLIENT_EVENT_ID_END 會少 2。
+        for em in re.finditer(r'_ENUM\s*\(\s*([A-Za-z_]\w*)\s*(?:=\s*([^)]*))?\)', line):
             out.append((em.group(1), em.group(2)))
     return out
 

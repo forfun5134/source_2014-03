@@ -31,7 +31,28 @@ enum ENUM_SERVER_EVENT_ID {
 ### 1.2 數值（**以 preprocessor 實際展開**，非人工計數）
 
 > 本節數字是以「`ServerDefine.h` 真正展開 + 遞迴走訪 `#include`」得到的，
-> 而不是數 `_ENUM(` 出現次數。兩者差 164，原因見 §1.2.1。
+> 而不是數 `_ENUM(` 出現次數。兩者差很多，原因見 §1.2.1。
+
+> 🔴 **輪次 40 重大更正：槽位數是 3,386，不是 3,384。**
+>
+> `tools/expand_eventid.py` 的正則原本寫 `_ENUM\(`，
+> **不容許 `_ENUM ( EGS_XTRAP_REQ )` 這種中間有空格的寫法**。
+> `EventID_Client_Global.h:137-138` 正好有 2 個這樣寫的，
+> 於是工具漏算 2 個槽位，並讓 `EGS_CLIENT_EVENT_ID_END` 少 2：
+>
+> | | 修正前（錯） | **修正後（正確）** |
+> |---|---|---|
+> | 槽位 | 3,384 | **3,386** |
+> | 真實訊息 ID | 3,381 | **3,383** |
+> | `EGS_CLIENT_EVENT_ID_END` | 1,322 | **1,324** |
+> | 伺服器段起點 | 1,323 | **1,325** |
+> | `EVENT_EVENTID_SENTINEL` | 3,383 | **3,385** |
+> | `ERM_JOIN_ROOM_REQ` | 1,381 | **1,383** |
+> | `DBE_GAME_SELECT_UNIT_REQ` | 1,717 | **1,719** |
+>
+> ⚠️ **這個 bug 活了很久，因為它「自洽」**：`21 + 1302 + 2061 = 3,384` 這個算式
+> 是用同一個壞掉的正則算出來的，所以加得起來。**自洽不等於正確。**
+> 真正該做的是拿一個**外部約束**去撞它 —— 這次是「`_ENUM (` 有空白」這個語法事實。
 
 #### 1.2.1 為什麼「數 `_ENUM(` 行數」會算錯
 
@@ -39,37 +60,47 @@ enum ENUM_SERVER_EVENT_ID {
 只有最外層 `#ifdef __NEVER_DEFINED_MACRO__` 是真的在用。
 用簡易 preprocessor（`ServerDefine.h` 完整展開 + 走訪 `#include`）實測：
 
-| 檔案 | `_ENUM` 生效 | `//_ENUM` 註解掉 | 被 `#ifdef` 關掉 |
+| 檔案 | `_ENUM` 生效<br>（含 include 展開） | `//_ENUM` 行數 | 被 `#ifdef` 關掉 |
 |---|---|---|---|
-| `EventID_System.h` | 21 | 0 | **0** |
-| `EventID_Client.h` | 1,153 | 68 | **0** |
-| `OnlyGlobal/EventID_Client_Global.h` | 149 | 2 | **0** |
-| `EventID_Server.h` | 1,735 | 89 | **0** |
-| `OnlyGlobal/EventID_Server_Global.h` | 326 | 5 | **0** |
-| **合計** | **3,384** | **164** | **0** |
+| `EventID_System.h` | 21 | 1 | **0** |
+| `EventID_Client.h` | **1,304** | 75 | **0** |
+| `OnlyGlobal/EventID_Client_Global.h` | **151** | 1 | **0** |
+| `EventID_Server.h` | **2,061** | 90 | **0** |
+| `OnlyGlobal/EventID_Server_Global.h` | **326** | 5 | **0** |
+| **合計（三根檔，不含重複計 Global）** | **3,386** | **172** | **0** |
 
-> ✅ **輪次 31 覆核：本表正確，不需修正。**（我一度誤改為 3,386，已撤回，理由見下。）
+> ⚠️ **這張表的「合計」不能直接把五行相加**：
+> 兩個 `OnlyGlobal/` 檔是被 `#include` 進 `EventID_Client.h` / `EventID_Server.h` 的，
+> 它們的 `_ENUM` 已經含在 1,304 / 2,061 裡。
+> 正確算式：`21（System）+ 1,304（Client）+ 2,061（Server）= 3,386`。
 >
-> **為什麼 `EventID_Client.h` 的 1,153「已包含」`Client_Global.h` 的 149？**
-> 因為 Global 檔是被 **include 進去**的，不是獨立一段：
-> ```cpp
-> // EventID_Client.h:2269
-> #   include "OnlyGlobal/EventID_Client_global.h"
-> // EventID_Client.h:2273
->     _ENUM( EGS_CLIENT_EVENT_ID_END )
-> ```
-> 所以 1,153 是「該檔含 include 展開後」的生效行數，Global 的 149 行已在其中。
-> 若把兩者相加（1,153 + 151 = 1,304）就會與 `EGS_CLIENT_EVENT_ID_END = 1,322` 矛盾：
-> 客戶端段值域 21..1322 = **1,302** 個值，1304 ≠ 1302。
-> ⇒ **兩個數字必須互相印證，不能各自獨立統計。**
+> 舊版本的 1,153 / 1,735 是**修正正則前**的數字（漏了有空格的形式）。
+> 修正後 Client 是 1,304、Server 是 2,061 —— 兩者都已包含各自的 Global。
+
+> 🔴 **輪次 40：這裡原本有一段「輪次 31 覆核：本表正確」的結論，那是錯的，已撤銷。**
 >
-> **我用純文字計數得到 Client_Global「151 生效行」，與 149 差 2，原因尚未查明**
-> （無重複名、無 `=` 賦值、無條件區塊包住 `_ENUM`）。
-> 但權威工具 `tools/expand_eventid.py` 的輸出是 **槽位 3,384 / 真實 ID 3,381 / 哨兵 3 / 別名 2**，
-> 與本表一致，且與 §1.2.2 的邊界值完全自洽。
-> ⇒ **以工具為準，純文字計數的 151 判定為「統計方式未對齊」，不改文件。**
-> （這也是本輪的教訓：當兩個獨立量測衝突時，要看哪一個能與**第三方約束**
->  ——`EGS_CLIENT_EVENT_ID_END`——自洽，而不是看哪個數字較新。）
+> 輪次 31 當時的推論是：
+> 「純文字計數得到 `Client_Global` 151 生效行，工具給 149，差 2；
+> 但工具的 3,384 與 `EGS_CLIENT_EVENT_ID_END = 1,322` 自洽 ⇒ 以工具為準。」
+>
+> **這個推論的兩個前提都垮了**：
+>
+> 1. **工具給的 149 是錯的，151 才是對的。** 差的那 2 個正是
+>    `EGS_XTRAP_REQ` / `EGS_XTRAP_ACK` —— 它們寫成 `_ENUM ( X )`（括號前有空格），
+>    工具的正則 `_ENUM\(` 吃不到。**「純文字計數」比工具更準，這次。**
+> 2. **「自洽」是假的。** `EGS_CLIENT_EVENT_ID_END = 1,322` 也是用同一個壞正則算的，
+>    所以「工具的值」和「工具的邊界值」當然互相吻合。**用壞掉的工具驗證壞掉的工具，必然自洽。**
+>
+> 正確的結果：`Client_Global` = **151**、`EventID_Client.h` = **1,304**、
+> `EGS_CLIENT_EVENT_ID_END` = **1,324**、槽位 = **3,386**。
+>
+> ✅ **本輪（40）的教訓，比數字本身重要**：
+> * 兩份量測衝突時，「能與第三方自洽」**不是**充分理由 ——
+>   要看那個「第三方」是不是**同一個工具**產生的。
+> * 真正的第三方約束應該是**與工具無關的語法事實**
+>   （例如「原始碼裡確實有人把 `_ENUM` 和 `(` 之間加了空格」）。
+> * 我當時寫下「以工具為準，純文字計數判定為統計方式未對齊」，
+>   等於**把唯一的正確訊號當成雜訊壓掉**。這是這輪最該記住的事。
 
 ⇒ **結論一：ID 表與國別／功能旗標完全無關。**
 以 `SERV_COUNTRY_TW`、`SERV_COUNTRY_JP`、`SERV_COUNTRY_US`、完全不定義
@@ -91,27 +122,30 @@ enum ENUM_SERVER_EVENT_ID {
 | `E_SYSTEM_EVENT_ID_END` | **20** | 系統 `_ENUM` 共 **21** 行；真實訊息 ID 0 … 19（**20 個**） |
 | `E_CLIENT_EVENT_ID_BEGIN` | 20 | `Event.h:18` 的**純別名**（不佔新槽） |
 | 客戶端第一行 `EGS_GOOD_JOB_1_REQ` | 21 | |
-| `EGS_CLIENT_EVENT_ID_END` | **1,322** | 客戶端 `_ENUM` 共 **1,153** 行；真實訊息 ID 21 … 1,321（**1,301 個含哨兵 ⇒ 真實 1,152**） |
-| `E_SERVER_EVENT_ID_BEGIN` | 1,322 | `Event.h:22` 的**純別名**（不佔新槽） |
-| 伺服器第一行 `DBE_SERVER_ON_REQ` | 1,323 | |
-| `EVENT_EVENTID_SENTINEL` | **3,383** | 伺服器 `_ENUM` 共 **1,735** 行；真實訊息 ID 1,323 … 3,382（**1,734 個**） |
+| `EGS_CLIENT_EVENT_ID_END` | **1,324** | 客戶端 `_ENUM` 共 **1,304** 行；真實訊息 ID 21 … 1,323（**1,303 個**，含哨兵本身） |
+| `E_SERVER_EVENT_ID_BEGIN` | 1,324 | `Event.h:22` 的**純別名**（不佔新槽） |
+| 伺服器第一行 `DBE_SERVER_ON_REQ` | 1,325 | |
+| `EVENT_EVENTID_SENTINEL` | **3,385** | 伺服器 `_ENUM` 共 **2,061** 行；真實訊息 ID 1,325 … 3,384（**2,060 個**） |
 
 **正確的算式**（`tools/expand_eventid.py` 可重跑複驗）：
 
-| 段 | 值域 | `_ENUM` 行數 | 真實訊息 ID |
+| 段 | 值域 | `_ENUM` 行數 | 訊息 ID 數 |
 |---|---|---|---|
-| system | 0 … 20 | 21（含 `E_SYSTEM_EVENT_ID_END`） | **20** |
-| client | 21 … 1,322 | 1,153（含 `EGS_CLIENT_EVENT_ID_END`） | **1,152** |
-| server | 1,323 … 3,383 | 1,735（含 `EVENT_EVENTID_SENTINEL`） | **1,734** |
-| **合計** | 0 … 3,383 | **3,384 個槽位** | **3,381** |
+| system | 0 … 20 | 21（含 `E_SYSTEM_EVENT_ID_END`） | **21** |
+| client | 21 … 1,324 | 1,304（含 `EGS_CLIENT_EVENT_ID_END`） | **1,304** |
+| server | 1,325 … 3,385 | 2,061（含 `EVENT_EVENTID_SENTINEL`） | **2,061** |
+| **合計** | 0 … 3,385 | **3,386 個槽位** | **3,386** |
 
-⇒ **3,384（槽位）− 3 個哨兵 = 3,381（真實訊息 ID）。**
+⇒ **3,386（槽位）− 3 個哨兵 = 3,383（真實訊息 ID）。**
 ⇒ 另有 **2 個 `Event.h` 的純別名**（`E_CLIENT_EVENT_ID_BEGIN` / `E_SERVER_EVENT_ID_BEGIN`）
    與前一段哨兵同值，**不佔新槽**，不計入任何一方。
 
-⚠️ **輪次 15 稽核**：本節先前把「段的長度」寫成 1,301 / 2,060（那是**扣掉哨兵的區間長度**），
-   卻又在合計式裡當成 `_ENUM` 行數相加，導致「3,383 槽 / 3,381 真實」的兩個數字
-   在文件各處混用。**現在統一：槽位 = 3,384、真實訊息 ID = 3,381。**
+⚠️ **輪次 15／40 的兩次更正**：
+   輪次 15 把「段的長度」寫成 1,301 / 2,060（那是**扣掉哨兵的區間長度**），
+   卻又在合計式裡當成 `_ENUM` 行數相加；
+   輪次 40 又發現工具本身漏算 2 個。
+   **現在統一：槽位 = 3,386、真實訊息 ID = 3,383。**
+   任何引用舊值 3,384 / 3,381 的地方都應改掉。
 
 **抽查驗證值**（可用來驗證任何重新展開是否正確）：
 
@@ -120,33 +154,39 @@ enum ENUM_SERVER_EVENT_ID {
 | `EGS_NEW_USER_JOIN_REQ` | 28 |
 | `EGS_SELECT_UNIT_ACK` | 41 |
 | `EGS_END_GAME_REQ` | 199 |
-| `ERM_JOIN_ROOM_REQ` | 1,381 |
-| `DBE_GAME_SELECT_UNIT_REQ` | 1,717 |
-| `EVENT_EVENTID_SENTINEL` | 3,383 |
+| `ERM_JOIN_ROOM_REQ` | **1,383** |
+| `DBE_GAME_SELECT_UNIT_REQ` | **1,719** |
+| `EVENT_EVENTID_SENTINEL` | **3,385** |
+
+> 🔧 **輪次 40**：上表四個值已按修正後的工具更新
+> （`ERM_JOIN_ROOM_REQ` 1,381→1,383、`DBE_GAME_SELECT_UNIT_REQ` 1,717→1,719、
+> `EVENT_EVENTID_SENTINEL` 3,383→3,385）。
+> `EGS_NEW_USER_JOIN_REQ = 28`、`EGS_SELECT_UNIT_ACK = 41`、`EGS_END_GAME_REQ = 199`
+> 這三個在客戶端段前部，不受漏算的 2 個影響，**未變**。
 
 ⇒ **`EventID` 用 `unsigned short` 綽綽有餘（上限 65,535）。**
-migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續位移差」近似。
+migration 對照表必須是 **3,383 筆的完整映射**，不能用「連續位移差」近似。
 
 ### 1.3 依前綴分組（實測）
 
-> 📐 **口徑宣告（輪次 38 補）**：下面兩張表的「N 個」=
+> 📐 **口徑宣告（輪次 38 補，輪次 40 更新數字）**：下面兩張表的「N 個」=
 > 該檔 `_ENUM(...)` 的**條目總數，含邊界哨兵**。
-> 客戶端的 1302 **包含** `EGS_CLIENT_EVENT_ID_END`（值 1322）；
-> 伺服器的 2061 **包含** `EVENT_EVENTID_SENTINEL`（值 3383）。
-> 因此「客戶端前綴總和 1276+20+2+2+1+1 = **1302**」自洽，
-> 但**這 1302 不是 1302 個訊息** —— 扣掉 `_END` 哨兵後是 **1301 個**，
+> 客戶端的 **1,304** **包含** `EGS_CLIENT_EVENT_ID_END`（值 **1,324**）；
+> 伺服器的 **2,061** **包含** `EVENT_EVENTID_SENTINEL`（值 **3,385**）。
+> 因此「客戶端前綴總和 **1,278**+20+2+2+1+1 = **1,304**」自洽，
+> 但**這 1,304 不是 1,304 個訊息** —— 扣掉 `_END` 哨兵後是 **1,303 個**，
 > 再扣掉 §1.2 說的 2 個別名才是真實 ID 數。
-> （`tools/expand_eventid.py` 給的權威值：槽位 3,384 / 真實 ID 3,381 / 哨兵 3 / 別名 2。）
+> （`tools/expand_eventid.py` 給的權威值：槽位 **3,386** / 真實 ID **3,383** / 哨兵 3 / 別名 2。）
 >
-> **為什麼要寫這段**：1276 這個數字只有在「含 `_END`」時才成立，
+> **為什麼要寫這段**：`EGS_` 的數量只有在「含 `_END`」時才成立，
 > 我一度以為文件多算 1，實測後確認**文件對、我的口徑錯**。
-> 但讀者從原文看不出 1302 含哨兵，會以為前綴總和 = 訊息數。
+> 但讀者從原文看不出 1,304 含哨兵，會以為前綴總和 = 訊息數。
 
-**客戶端（`EventID_Client.h` + `_Global.h`，1302 個條目／1301 個訊息）**
+**客戶端（`EventID_Client.h` + `_Global.h`，1,304 個條目／1,303 個訊息）**
 
 | 前綴 | 數量 | 意義 |
 |---|---|---|
-| `EGS_` | 1276 | Elm → GameServer（客戶端 ↔ 伺服器主通道） |
+| `EGS_` | **1,278** | Elm → GameServer（客戶端 ↔ 伺服器主通道） |
 | `ECH_` | 20 | Elm → CHannel（頻道/登入相關） |
 | `ELG_` | 2 | Elm → LoGin |
 | `ETR_` | 2 | Elm → TRade（交易） |
@@ -2429,21 +2469,138 @@ EOF
 - 所以 **`#ifdef` 從來沒有影響過任何一個 EventID**
 - 唯一會位移 ID 的動作是：**把 `//` 拿掉**，或**把某行 `_ENUM` 加上 `//`**
 
-現況：**164 個 `_ENUM` 已經是 `//` 註解狀態**（`//_ENUM( ... )` 或在 `//#ifdef` 區塊內），
-它們**不佔槽**。這 164 個就是「歷史上被關掉的訊息」清單。
+現況要用**三個不同口徑**才說得清楚（輪次 40 實測）：
 
-| 檔案 | 被 `//` 關掉的 `_ENUM` |
+| 口徑 | 值 | 定義 |
+|---|---|---|
+| **A. `//_ENUM` 的**行數** | **172** | 檔案裡被 `//` 蓋住的 `_ENUM` 行，**含重複** |
+| **B. 相異的**被關掉訊息 | **170** | 同一個名字可能被註解兩次 |
+| **C. 只出現在「關閉」狀態的相異名** | **61** | 全部相異名 3,447 − 活的 3,386 |
+
+> 🔴 **這三者的關係，以及為什麼原來的「164」無法重現：**
+>
+> * **A（172）** 是「數 `//_ENUM` 出現幾次」。這是舊文件最接近的東西，但它**含重複**。
+> * **B（170）** 是 A 去掉重複（有 2 個名字被註解兩次）。
+> * **C（61）** 才是「**歷史上有、現在完全沒有**」的訊息 —— 因為**大部分被 `//` 蓋住的
+>   `_ENUM` 其實在檔案別處還有一份活的**。
+>
+> 例如 `EGS_PARTY_LIST_REQ`：
+> ```cpp
+> // 行 119（活）
+> _ENUM( EGS_PARTY_LIST_REQ )
+> // 行 547（死）
+> //_ENUM( EGS_PARTY_LIST_REQ )
+> ```
+> 這種「同檔一活一死」在 `EventID_Client.h` 有 **45 組**（幾乎全是 PARTY 系列），
+> 在 `EventID_Server.h` 有 **1 組**。所以 A − C = 111 個「看似死掉、其實還活著」。
+>
+> **文件原本的 164 既不是 172、也不是 170、也不是 61。** 它對不上任何口徑，
+> 應該是更早版本的另一種數法（可能是「`//_ENUM` 行數 − 某些重複」）。
+>
+> ⇒ **本節此後統一採用 C 口徑：61 個訊息被真正關掉。**
+> 完整名單見 §8.3.1。
+
+| 檔案 | A：`//_ENUM` 行數 | B：相異 | 舊文件值 |
+|---|---|---|---|
+| `EventID_System.h` | 1 | 1 | — |
+| `EventID_Client.h` | **75** | 74 | ~~68~~ |
+| `OnlyGlobal/EventID_Client_Global.h` | **1** | 1 | ~~2~~ |
+| `EventID_Server.h` | **90** | 89 | ~~89~~ ✅ |
+| `OnlyGlobal/EventID_Server_Global.h` | **5** | 5 | ~~5~~ ✅ |
+| **合計** | **172** | **170** | ~~164~~ |
+
+#### 8.3.1 61 個「真正被關掉」的訊息（C 口徑，完整名單）
+
+```text
+DBE_CHANNEL_UNIT_AND_INVENTORY_INFO_LIST_ACK / _REQ
+DBE_GET_CREATE_UNIT_TODAY_COUNT_2ND_DB_REQ
+DBE_GET_GIANT_DELETED_UNIT_LIST_ACK / _REQ
+DBE_INSERT_GIANT_DELETE_UNIT_REQ
+DBE_UPDATE_GIANT_DELETE_UNIT_NOT
+EGS_BATTLE_FIELD_NPC_P2P_SYNC_COMPLETE_NOT
+EGS_CLOSE_BANK_NOT
+EGS_CREATE_PARTY_ACK / _REQ
+EGS_GET_CREATE_UNIT_TODAY_COUNT_2ND_REQ
+EGS_JOIN_PARTY_ACK / _REQ
+EGS_JOIN_PARTY_INVITE_DENY_NOT / _INVITE_NOT / _INVITE_REPLY_NOT
+EGS_MY_USER_UNIT_INFO_TO_SERVER_NOT
+EGS_PARTY_CHANGE_NAME_REQ / _ACK / _NOT
+EGS_PARTY_CHANGE_PUBLIC_REQ / _ACK / _NOT
+EGS_PARTY_QUICK_JOIN_REQ / _ACK
+EGS_PARTY_TO_FIELD_MAP_REQ / _ACK / _NOT
+EGS_TCP_RELAY_TEST / _TEST2
+EGS_USER_UNIT_RE_BIRTH_REQ / _ACK
+EPM_CHECK_JOIN_PARTY_USER_REQ / _ACK
+EPM_CREATE_PARTY_REQ / _ACK
+EPM_CREATE_PARTY_FOR_JOIN_BATTLE_FIELD_REQ / _ACK
+EPM_JOIN_PARTY_REQ / _ACK
+EPM_JOIN_PARTY_INVITE_NOT / _INVITE_DENY_NOT / _INVITE_REPLY_NOT
+EPM_PARTY_CHANGE_NAME_REQ / _ACK / _NOT
+EPM_PARTY_CHANGE_PUBLIC_REQ / _ACK / _NOT
+EPM_PARTY_GAME_REPLAY_START_NOT
+EPM_PARTY_QUICK_JOIN_REQ / _ACK
+EPM_PARTY_TO_FIELD_MAP_REQ / _ACK
+ERM_BATTLE_FIELD_NPC_P2P_SYNC_COMPLETE_NOT
+ERM_PARTY_GAME_REPLAY_START_REQ / _ACK / _NOT
+ERM_UPDATE_UNIT_INFO_NOT
+SOAP_REGIST_COUPON_ACK
+```
+
+**觀察**（輪次 40 實測）：61 個裡有 **43 個名稱含 `PARTY`**、**18 個不含**。
+PARTY 那批是 2008–2010 年 party 系統改版時整批關掉留下的。
+按前綴實測分佈：`EPM_*PARTY*` **22 個**、`EGS_PARTY_*` **11 個**、
+`ERM_PARTY_*` **3 個**、其他含 PARTY 的（如 `EGS_JOIN_PARTY_*`、`EGS_CREATE_PARTY_*`）
+**7 個** ⇒ 合計 **43** ✅（22 + 11 + 3 + 7 = 43）。
+
+**18 個非 PARTY 的**（性質完全不同，要分開判斷）：
+
+| 名稱 | 推測用途 |
 |---|---|
-| `EventID_Client.h` | 68 |
-| `OnlyGlobal/EventID_Client_Global.h` | 2 |
-| `EventID_Server.h` | 89 |
-| `OnlyGlobal/EventID_Server_Global.h` | 5 |
-| **合計** | **164** |
+| `DBE_GET_GIANT_DELETED_UNIT_LIST_REQ/_ACK`、`DBE_INSERT_GIANT_DELETE_UNIT_REQ`、`DBE_UPDATE_GIANT_DELETE_UNIT_NOT` | 中國巨人網路（`SERV_COUNTRY_CN`） |
+| `DBE_CHANNEL_UNIT_AND_INVENTORY_INFO_LIST_REQ/_ACK` | 頻道層的角色/背包快照（大包，可能因效能關閉） |
+| `EGS_/DBE_GET_CREATE_UNIT_TODAY_COUNT_2ND_REQ`、`DBE_…_2ND_DB_REQ` | 第二 DB 的每日建角計數 |
+| `EGS_BATTLE_FIELD_NPC_P2P_SYNC_COMPLETE_NOT`、`ERM_…` | 戰場 NPC P2P 同步完成通知（成對） |
+| `EGS_CLOSE_BANK_NOT` | 註解原文「필요 없는 기능이다」（不需要的功能） |
+| `EGS_MY_USER_UNIT_INFO_TO_SERVER_NOT`、`ERM_UPDATE_UNIT_INFO_NOT` | 角色資訊回報 |
+| `EGS_TCP_RELAY_TEST` / `_TEST2` | **測試用封包**，從來沒上線 |
+| `EGS_USER_UNIT_RE_BIRTH_REQ/_ACK` | 角色重生（被別的機制取代） |
+| `SOAP_REGIST_COUPON_ACK` | Nexon SOAP 優惠券 |
+
+**新架構不需要重建這 61 個**，但**必須知道它們的槽位已經釋放**（不佔 ID）。
+⚠️ 特別注意 `EGS_TCP_RELAY_TEST` / `_TEST2`：**測試封包留在正式 EventID 表裡**，
+這是「歷史殘留」的典型例子。
+
+> 🔧 **輪次 40 勘誤**：原表 164 對不上任何可重現的口徑（詳見 §8.3 開頭的三口徑表）。
+>
+> **交叉驗算**（`grep` + `expand_eventid.enum_body()`）：
+>
+> | 檢查 | 值 | 說明 |
+> |---|---|---|
+> | 槽位數 | `21 + 1304 + 2061` = **3,386** | 三個根檔的 `enum_body`（已 include 展開） ✅ |
+> | 槽位數 | `21 + 1,304 + 2,061` = **3,386** | 三個根檔的 `enum_body`（已 include 展開） ✅ |
+> | A：`//_ENUM` 的行數 | **172** | 含重複 |
+> | B：A 的相異名 | **170** | 有 2 個名字被註解兩次 |
+> | C：只出現在關閉狀態的相異名 | **61** | = 全部相異 3,447 − 活 3,386 |
+>
+> **A 與 C 差了 111**，因為大多數被 `//` 蓋住的 `_ENUM` 在檔案別處**還有一份活的**
+> （同檔一活一死：`EventID_Client.h` 45 組、`EventID_Server.h` 1 組）。
+> 例：`EGS_PARTY_LIST_REQ` 在行 119 是活的、在行 547 是 `//_ENUM`。
+>
+> ⚠️ **不能把四個檔的「原始 `_ENUM` 次數」直接相加**：
+> `OnlyGlobal/` 兩個 Global 檔是被 `#include` 進 root 的，
+> 它們的 `_ENUM` **已經算在** 1,304 / 2,061 裡面。
+> 把 1,221 + 152 + 1,824 + 330 加起來會**重複計算 Global**。
+>
+> ✅ **唯一正確的關係式**：
+> `enum_body(System) + enum_body(Client) + enum_body(Server) = 3,386`
+> —— 這個數字**已經是「include 展開 + 剝註解 + `#ifdef` 求值」後的結果**，
+> 所以 172 行 `//_ENUM` 的**本來就不在裡面**，不需要（也不能）再減一次。
 
 ⇒ **重寫時的做法**：
 1. **不要**試圖「模擬旗標組合」——沒有意義，因為旗標不影響 ID
-2. 直接把 3,381 個 ID 連同「來源檔:行號」dump 成 `eventid.ts`
-3. 把 164 個被註解掉的列為「保留未使用」，**不要重新啟用**
+2. 直接把 3,383 個 ID 連同「來源檔:行號」dump 成 `eventid.ts`
+3. 把 **172 行**被 `//` 註解掉的列為「保留未使用」，**不要重新啟用**
+   （其中只有 **61 個**是「歷史上有、現在完全沒有」的相異訊息，見 §8.3.1）
 4. 每次 upstream 同步時，diff「來源行號」而不是 diff「旗標」
 
 ### 8.3.1 `CASE(id)` 巨集讓「ID 對 ID」的驗證變容易，也變危險

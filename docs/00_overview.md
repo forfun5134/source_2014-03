@@ -172,9 +172,9 @@ DES-CBC(payload+pad+padlen) + ICV(10 bytes, HMAC-MD5 截斷)`。
 
    | 集合 | 計數 | 量測 |
    |---|---|---|
-   | **EventID 槽**（`EventID_*.h` 的 `_ENUM(...)` 生效行，含 include 展開） | **3,384** | `tools/expand_eventid.py`（權威） |
-   | ↑ 真實訊息 ID（扣 3 個哨兵） | **3,381** | 同上 |
-   | `_ENUM` 相異名（含被 `//` 註解掉的） | *3,448* | ⚠️ **不是槽位數**，見下 |
+   | **EventID 槽**（`EventID_*.h` 的 `_ENUM(...)` 生效行，含 include 展開） | **3,386** | `tools/expand_eventid.py`（權威，輪次 40 修正） |
+   | ↑ 真實訊息 ID（扣 3 個哨兵） | **3,383** | 同上 |
+   | `_ENUM` 相異名（含被 `//` 註解掉的） | *3,447* | ⚠️ **不是槽位數**，見下 |
    | 其中 `EGS_*` | **1,308** | |
    | 其中 `DBE_*` | **751** | |
    | **封包實作**（`DECL_PACKET(...)`，有可序列化類別） | **2,109** | 全 repo 相異 |
@@ -185,18 +185,20 @@ DES-CBC(payload+pad+padlen) + ICV(10 bytes, HMAC-MD5 截斷)`。
    `EGS_` 在 `ClientPacket.h` 的 `DECL_PACKET` 相異數，卻被寫成 `DBE_*` 的數量。
    `DBE_*` 的 EventID 槽是 751、封包實作是 499，都不是 744。
 
-   ⚠️ **輪次 31 再更正：本節的「3,448」是錯的，應為 3,384。**
-   3,448 是我在輪次 26 用 `re.findall(r'_ENUM\s*\(\s*([A-Z0-9_]+)\s*\)')` 得到的
+   ⚠️ **輪次 31 再更正：本節的「3,448」是錯的。輪次 40 又發現 3,384 也少 2，正確是 3,386。**
+   3,447 是我在輪次 26 用 `re.findall(r'_ENUM\s*\(\s*([A-Z0-9_]+)\s*\)')` 得到的
    **「六檔去重後的相異名」**，它同時包含：
-   - 被 `//` 註解掉的行（165 個）
-   - `#define _ENUM(VAL) VAL,` 這類巨集定義行
+   - 被 `//` 註解掉的行（**172 行 / 170 個相異名**，輪次 40 精算）
+   - `#define _ENUM(VAL) VAL,` 這類巨集定義行（`VAL`、`ENUM_MY_EVENT_ID`）
 
    而「EventID 槽」的正確定義是**生效行數**（排除註解），且必須用
    `#include` 展開（`EventID_Client.h:2269` 會 include `Client_Global.h`），
-   權威值是 **3,384**（`tools/expand_eventid.py`），真實訊息 ID **3,381**。
+   權威值是 **3,386**（`tools/expand_eventid.py`，輪次 40 修 bug 後），真實訊息 ID **3,383**。
+   > 🔴 輪次 40：工具原本用 `_ENUM\(` 比對，漏掉 `_ENUM ( X )`（括號前有空格）的形式，
+   > 少算 2 個（`EGS_XTRAP_REQ` / `EGS_XTRAP_ACK`）。已修正。
 
-   ⇒ 兩個數字的關係：相異名 3,448 ⊃ 槽位 3,384；差額 64 不是單一原因
-   （註解 165 個、但其中部分是重複名）。**引用時務必用槽位 3,384。**
+   ⇒ 兩個數字的關係：相異名 3,447 ⊃ 槽位 3,386；差額 61 = **只出現在關閉狀態的相異名**
+   （輪次 40 精算，見 `03` §8.3.1）。**引用時務必用槽位 3,386。**
 5. **訊息派送**：EventID 之 `u_short` 值域連續；同層級就地處理，往低層級入 `KActorManager` 佇列，往高層級交 `ProxyManager::SendPacket`。
 6. **KOM v0.3**：72 bytes 前綴（magic 52 bytes + `fileCount` + `compress` + `fileTime` + `adler32(XML)` + `headerSize`）＋ UTF-8 XML 索引；
    資料區塊偏移 = 先前所有 `CompressedSize` 之和；`Algorithm 0 = zlib`、`1 = LZMA`；`Checksum` 為 Adler-32。
