@@ -75,7 +75,7 @@ export const CONFIG = {
     SERV_BATTLE_FIELD_SYSTEM: true,
     SERV_NEW_DEFINITION_DUNGEON: true,
     UPGRADE_SKILL_SYSTEM_2013: true,
-    ELSWORD_NEW_BEGINNING: true,
+    ELSWORD_NEW_BEGINNING: false,   // InHouse3.h:486 已註解；SERVICE 組態不含 _IN_HOUSE_
     // … 共 742 個
   } as const,
 
@@ -804,6 +804,7 @@ test('data042.kom header', async () => {
 | 項目 | 值 | 出處 |
 |---|---|---|
 | `MAX_PACKET_SIZE` | 32768 | `02_protocol.md` |
+| `MAX_FRAME_NUM` | 255（KSM 骨架節點上限） | `09_webgpu_client.md` §5.2 |
 | EventID 槽總數 | 3,383 | `03_packets.md` |
 | 客戶端封包 | 785（728 `EGS_*`） | `03_packets.md` |
 | 伺服器封包 | 919 | `03_packets.md` |
@@ -813,7 +814,7 @@ test('data042.kom header', async () => {
 | `MATRIX_PALETTE_SIZE_DEFAULT` | 20 | `04_assets.md` |
 | `.ess` 條目（KR） | 4,774 | `04_assets.md` |
 | `.ess` 條目（HK） | 30,585 | `04_assets.md` |
-| `STR_ID_*` 總數 | 30,548 | `04_assets.md` |
+| `STR_ID_*` 名稱數 | 30,536（+`STR_ID_EMPTY=-1`） | `04_assets.md` |
 | 伺服器 Lua 註冊 | 100 個（64 在 `ServerResource/`、36 從 KOM 載入） | `05_gamedata.md` |
 | `StatTable` 筆數 | 4,198 | `05_gamedata.md` |
 | `DropTable` 群組 | 508（2,523 筆） | `05_gamedata.md` |
@@ -839,4 +840,4 @@ test('data042.kom header', async () => {
 | 資產 `.kom` | 173 個 / 3.01 GB | `04_assets.md` |
 | 客戶端 Lua | 913–914 個引用 | `06_gameplay_client.md` |
 | `.fx` 著色器 | 3 個 / 1,647 行 | `06_gameplay_client.md` |
-| `technique` 數 | 12 | `06_gameplay_client.md` |
+| `technique` 數 | 19（程式碼 `RT_END`）；倉庫 `.fx` 僅 14 | `06_gameplay_client.md` |

@@ -523,7 +523,7 @@ ID, ENUM, TYPE, STRING
 | 檔案 | 編碼 | 條目 | 實測 |
 |---|---|---|---|
 | `X2Viewer/General.ess`（原始碼內，韓文） | **UTF-16LE + BOM `FF FE`** | **4,774** | 解密後 `0\t엘소드`、`1\tElsword` |
-| `data/general.ess`（HK 資產，繁中） | **UTF-8**（無 BOM，或以 `EF BB BF` 起） | **30,584** | 解密後 `0\t艾爾之光`、`1\t艾爾之光` |
+| `data/general.ess`（HK 資產，繁中，1,780,416 B） | **UTF-8 + BOM `EF BB BF`** | **30,585** | 解密後 `0\t艾爾之光`、`2\t開啟BookTable失敗` |
 
 ⇒ **`.ess` 的編碼隨地區而異**：KR 用 UTF-16LE，HK/TW 用 UTF-8。
 讀取器必須**偵測 BOM 或啟發式判定**：
@@ -548,27 +548,29 @@ function decodeEss(bytes: Uint8Array): string[] {
 
 - **每個字元 XOR `0x10`**（含 index 數字與 `\t`），所以必須**先整行 XOR 再解析**。
 - 實測 `X2Viewer/General.ess` 的 4,774 條索引 **0 個不連續**（`index == 行號`）。
-- HK 版 30,584 條與 `StringID_def1..13.h` 的 **30,548 個 `STR_ID_*`** 幾乎對齊
-  （差異 36 條應為新版新增字串，尚未進 header）。
+- HK 版 30,585 條與 `StringID_def1..13.h` 的 **30,536 個 `STR_ID_*`** 幾乎對齊
+  （差異 49 條應為新版新增字串，尚未進 header）。
 - `\n`（反斜線 + n 兩個字元）轉成 CRLF。
 
 ### 8.3 `STR_ID_*` 常數
 
-`KTDXLIB/StringID_def{1..13}.h`，共 **30,548 個** `STR_ID_*` 名稱，分布：
+`KTDXLIB/StringID_def{1..13}.h`，共 **30,536 個不同的** `STR_ID_*` 名稱，分布：
 
-| 檔案 | 條目 |
+| 檔案 | `_ENUM` 定義行 |
 |---|---|
 | `StringID_def1.h` ～ `def12.h` | 各 2,501 |
 | `StringID_def13.h` | 536 |
-| 合計 | 30,548 |
+| 出現次數合計 | 30,548（含跨檔重複的 12 個接續錨點） |
+| **不同的名稱** | **30,536**（`STR_ID_EMPTY` + `STR_ID_0` … `STR_ID_30534`，無缺號） |
 
 ⇒ 新架構應產生一份 `stringIds.ts`：
 
 ```ts
 export const STR_ID = {
+  STR_ID_EMPTY: -1,       // 哨兵值（X2BattleFieldManager.cpp:136 用它當「未設定」）
   STR_ID_0: 0,
   STR_ID_1: 1,
-  // ... 30,548 筆，由 StringID_def*.h 自動產生
+  // ... 共 30,536 筆，由 StringID_def*.h 的定義行自動產生（勿以出現次數計）
 } as const;
 ```
 
@@ -592,47 +594,189 @@ GetReplacedString( 1641, "ii", 1, 1 );          // 1641 = "@1個 @2個物品"
 
 ---
 
-## 9. 掉落系統（`DropTable.lua`，34,123 行）
+## 9. 掉落系統（`DropTable.lua` 34,123 行 + 5 個衛星檔）
 
-規模最大的單一資料檔。**實測的呼叫形式非常扁平**（每行一筆）：
+### 9.1 檔案群與載入者
 
-```lua
--- SDDropGroupItem Table
-DropTable:AddToGroup( 1, 10040100, 12.5 )
-DropTable:AddToGroup( 1, 10040200, 12.5 )
-DropTable:AddToGroup( 2, 10040101, 12.5 )
-```
+掉落**不是一個檔**，而是 `KDropTable`（`CenterServer/KDropTable.cpp`）在
+`CnSimLayer.cpp:272-296` 註冊的 6 個 Lua：
 
-語意：`AddToGroup( groupID, itemID, weight )`
+| 檔 | 行數 | 註冊函式 | 主要 lua 呼叫 |
+|---|---|---|---|
+| `DropTable.lua` | 34,123 | `AddToGroup` | `DropTable:AddToGroup(groupID, itemID, prob)` |
+| `DropData.lua` | 199 | `AddMonsterDropInfo` | `DropTable:SetNotifyDropItem` / `AddNotifyDropItemInfo` |
+| `StaticDropTable.lua` | 1,196 | `AddStaticDropInfo` | `DropTable:AddStaticDropInfo{ DungeonID=…, DropItemList={{item,prop},…} }` |
+| `PvPDropTable.lua` | 73 | `AddPVPDropItem` | `PVP_FAILRATE = { PF_WINTEAM=0, … }` + 群組 |
+| `HenirSpecialNpcDrop.lua` | 30 | `AddHenirSpecialNpcDropInfo` | `(NPC_UNIT_ID["NUI_…"], itemID, count)` |
+| `FieldBonusDrop.lua` | 432 | （戰場，`CenterServer` 專用） | `g_pBattleFieldManager:BattleFieldMiddleBossDropInfo{…}` |
 
-| 參數 | 型別 | 說明 |
-|---|---|---|
-| `groupID` | int | 掉落群組；**508 個不同群組**，ID 範圍 1 … **10040** |
-| `itemID` | int | 道具 ID（8 位數，如 `10040100` = 魯本區域裝備） |
-| `weight` | float | **權重，不是機率**（同群組內總和通常 100.0，或 8 × 12.5） |
+> ⚠️ **`KDropTable` 只存在於 `CenterServer/`**，`GameServer` 不含掉落表。
+> 掉落判定發生在 **Center 的 `KDungeonRoom` / `KBattleFieldRoom`**（`DungeonRoom.h:46`、
+> `CnRoomManager.cpp:1024` `case CXSLRoom::RT_DUNGEON: new KDungeonRoom`）。
+> ⇒ 重寫時掉落模組屬於「房間伺服器」，不是「領域伺服器」。
 
-- 檔案共 **2,523 筆** `AddToGroup`（其餘 31,600 行為空白行與註解）。
-- 「怪物 → 掉落群組」的映射在 `DropData.lua`（`KDropTable` 的另一個註冊檔）。
-- 群組 ID 從 1 起跳但**不連續**（最大 10040），中間大量空洞 ⇒ 以稀疏 `Map` 儲存，不要用陣列。
+### 9.2 `AddToGroup` 的真實語意：**機率，不是權重**
 
-**語意**：掉落是「**群組 → 加權隨機**」。同群組內按 `weight` 做加權抽取。
+名稱是「weight」很容易誤解。實測 2,523 筆、508 個群組：
 
-**新架構**：轉成「確定性隨機」——以 `(seed, groupId, unitUid, killCount)` 餵入 PRNG，
-使掉落可重現（便於稽核與回放），同時保持與舊版相同的分佈。
+- **每一個群組的機率總和都恰好 = 100.0**（`min 100.0 / max 100.0`，無一例外）。
+- 群組大小分佈：1 項 × 308 組、2 項 × 74、8 項 × 59、16 項 × 21、4 項 × 13 …
+- 因此 `12.5` 不是「權重 12.5」，而是 **12.5%**。
 
-```ts
-interface DropEntry { itemId: number; weight: number }
-type DropTable = Map<number, DropEntry[]>;
+C++ 實作（`KDropTable.cpp:456`）：
 
-function rollDrop(t: DropTable, groupId: number, rng: () => number): number {
-  const g = t.get(groupId);
-  if (!g || g.length === 0) return 0;
-  const total = g.reduce((a, e) => a + e.weight, 0);
-  let r = rng() * total;
-  for (const e of g) { if ((r -= e.weight) <= 0) return e.itemId; }
-  return g[g.length - 1].itemId;
+```cpp
+void KDropTable::AddToGroup_LUA( int nGroupID, int nItemID, float fProbability ) {
+    m_mapDropGroup[nGroupID].AddCaseIntegerCast( nItemID, fProbability );
 }
 ```
+
+而 `KLottery::AddCaseIntegerCast`（`Common/Lottery.cpp:83`）**會拒絕讓總和超過 100**：
+
+```cpp
+if ( static_cast<int>( m_dTotalProb + dProbability ) > 100 ) return false;  // 記錄錯誤並丟棄該筆
+```
+
+⇒ 群組總和必須 ≤ 100；總和 < 100 的部分是「**什麼都沒抽到**」（`Decision()` 回 `CASE_BLANK = -1`）。
+本版資料全部剛好 100，所以掉落率 100% 命中，但**程式碼允許缺口**，移植時必須保留這個行為。
+
+### 9.3 `KLottery::Decision()` 的精確定義（必須逐位元移植）
+
+`KLottery`（`Common/Lottery.h:8`、`Lottery.cpp:121`）是**全伺服器共用的樂透抽取器**，
+掉落、強化、附魔、隨機屬性、現金箱全部用它。行為：
+
+```cpp
+static boost::minstd_rand generator(42u);         // Lottery.cpp:119 — 全域單一實例
+static boost::uniform_real<> uni_dist(0, 100);
+static boost::variate_generator<...> uni(generator, uni_dist);
+
+double dRoulette = uni();                          // [0, 100) 均勻
+double dAccumulate = 0.0;
+for ( auto& [caseID, unit] : m_mapCase ) {         // ★ std::map = 依 caseID 升序
+    dAccumulate += unit.m_dProb;
+    if ( dRoulette <= dAccumulate ) return caseID; // ★ 用 <=，不是 <
+}
+return CASE_BLANK;                                 // -1
+```
+
+四個**必須複製**的細節：
+
+1. **順序 = `caseID` 升序**（`std::map` 迭代序），不是 Lua 檔的書寫順序。
+   ⇒ `AddToGroup( 1, 10040100, 12.5 )` 的先後不影響結果，但 **itemID 的大小會**。
+2. **比較用 `<=`**：當 `dRoulette` 恰好等於累積值時，**前面的 case 勝出**。
+3. **`CASE_BLANK = -1`** 是合法回傳值，呼叫端必須處理（`KDropTable.cpp:1316` 即 `continue`）。
+4. **種子**：`KLottery::Seed( time(0) )` 在 `BaseServer.cpp:301` 被呼叫一次，
+   **整個伺服器進程共用同一個 `minstd_rand` 流**。所有系統（掉落、強化、附魔、箱子）
+   都在**同一條 PRNG 流**上抽取 ⇒ 抽取次數會互相影響。
+
+**Boost `minstd_rand`**：就是 `std::minstd_rand`（線性同餘 `x ← 16807·x mod 2^31−1`）。
+`boost::uniform_real<>(0,100)` 的實作是 `(x - min) / (max - min) * (100 - 0) + 0`，
+
+```ts
+// 逐位元等價的移植
+class MinstdRand {                       // 對應 boost::minstd_rand
+  private s = 42;
+  seed(n: number) { this.s = n % 2147483647 || 1; }
+  next(): number {                       // 回傳 [0,1)
+    this.s = (this.s * 16807) % 2147483647;
+    return (this.s - 1) / 2147483646;
+  }
+}
+const rng = new MinstdRand();
+function decision(cases: Map<number, number>): number {   // caseID -> prob
+  const r = rng.next() * 100;
+  let acc = 0;
+  for (const id of [...cases.keys()].sort((a, b) => a - b)) {
+    acc += cases.get(id)!;
+    if (r <= acc) return id;
+  }
+  return -1;                                              // CASE_BLANK
+}
+```
+
+⚠️ **不要用 `Math.random()`**，也不要換成 `CKTDXRandomNumbers` 的 32,000 表
+（那是**客戶端**的命中/爆擊表，見 `09_webgpu_client.md` §8；伺服器端的樂透走 boost 這條）。
+兩者是**不同的隨機源**，混用會讓掉落機率分佈改變。
+
+### 9.4 掉落的三層結構（`DropData.lua` → 群組 → 道具）
+
+```
+怪物死亡
+  └─ KDropTable::m_mapMonsterDrop[ (dungeonID, monsterID) ]   ← DropData.lua
+       └─ KLottery m_kLottery : { caseID → prob, param1 }
+            ├─ param1 = DCP_UNARY_ITEM (0)  → caseID 就是 itemID，直接給
+            └─ param1 = DCP_ITEM_GROUP (1)  → caseID 是 groupID
+                 └─ m_mapDropGroup[groupID].Decision()  ← DropTable.lua
+                      └─ 真正的 itemID
+```
+
+`DropData.lua` 的寫法（`KDropTable.cpp:491` 的 `AddMonsterDropInfo_LUA`）：
+
+```lua
+DropTable:AddMonsterDropInfo
+{
+    DungeonID = 30000, MonsterID = 1001, Exp = 120, ED = 35, EDProperty = 1.0,
+    DropItemList   = { { 10040100, 12.5 }, ... },   -- 直接給道具（param1=0）
+    DropGroupList  = { { 1024, 25.0 }, ... },       -- 給群組（param1=1）
+}
+```
+
+### 9.5 `SERV_DROP_EVENT_RENEWAL`（**TWHK 服務版啟用**）
+
+`ServerDefine.h:4126` 無條件 `#define SERV_DROP_EVENT_RENEWAL`，因此實際走的是
+`KDropTable.cpp:1300` 的**新版**分支：
+
+```cpp
+double fDropRateCopy = fDropRate;                 // 例：250% → 抽 3 次
+while ( 0.0f < fDropRateCopy ) {
+    if ( fDropRateCopy < 1.0f ) { kDropInfoCopy.AddMultiProbRate( fDropRateCopy ); fDropRateCopy = 0; }
+    else                          fDropRateCopy -= 1.0f;
+    const int nCaseID = kDropInfoCopy.Decision();  // 每輪各自抽
+    ...
+}
+```
+
+`AddMultiProbRate(rate)`（`Lottery.cpp:281`）把所有機率**同比例放大**，
+若放大後總和 > 100 則自動夾回 100（等於「必定命中」）。
+⇒ **掉落加成 250% 的真實效果 = 抽 2 次 + 第三次以 50% 的機率表抽一次**，
+而不是「一次抽取、機率 ×2.5」。移植時務必保留這個迴圈。
+
+**`_JIF` 的語意**（`KNCSDK/Include/dbg/dbg.hpp:46-50`）是「**若條件為假就執行 action**」，
+即 `_JIF( c, action )` == `if ( !(c) ) { log; action; }`（JIF = *jump if false*）：
+
+```cpp
+#define _JIF( x, action )  do { if( !(x) ) { dbg::cerr << ...; action; } } while(0)
+#define JIF(x)             _JIF( x, return (void)0 )
+```
+
+所以 `AddMultiProbRate` 開頭的 `_JIF( dRate > 0.0f, return false )` 只是
+「`dRate` 必須 > 0，否則記錯誤並回 `false`」的**防禦性檢查**，不是反向判斷。
+移植時寫成 `if (!(dRate > 0)) return false;` 即可 —— 但**不要寫成 `if (dRate > 0) return false`**
+（這是 `_JIF` 最常見的誤讀，整份 `KncWX2Server` 有 1,603 處使用）。
+
+### 9.6 其他掉落表
+
+| 表 | 語意 |
+|---|---|
+| `StaticDropTable.lua` | `DungeonID` 固定的掉落（`Enable=True`），`DropItemList` 同樣是 `{item, prob}` 配對 |
+| `PvPDropTable.lua` | PvP 勝敗額外道具；`PVP_FAILRATE = { PF_WINTEAM=0, ... }` 是「失敗方不給」的開關 |
+| `HenirSpecialNpcDrop.lua` | 赫尼爾時空特定 NPC → 固定道具 |
+| `NpcExpTable.lua` | 怪物等級 → 經驗值（`GetNpcExp(int cNpcLv)`，`KDropTable.cpp:440`） |
+
+### 9.7 移植注意事項（`KLottery` 是共用元件）
+
+`KLottery` 被 **20+ 個系統**使用（`XSLEnchantItemManager`、`XSLCashItemManager`、
+`XSLAttribEnchantItem`、`XSLDefenceDungeonManager`、`KHenirResultTable`、
+`KBattleFieldManager`、`KAttribNpcTable` …，見 `grep "KLottery " KncWX2Server/**/*.h`）。
+
+⇒ 在 TS 中應實作為**單一 `Lottery` 類別 + 單一全域 RNG 實例**，
+並提供 `AddCase / AddCaseIntegerCast / AddMultiProbRate / Decision / GetParam1 / GetParam2`，
+讓所有子系統共用，才能保持「抽取次數互相影響」的原始行為。
+
+⚠️ 若改成「每個系統各自一個 RNG」，機率分佈不變但**回放與稽核會失效**，
+且與舊伺服器**無法逐次對照**。
+
+---
 
 ## 10. Excel 檔清單（`ScriptData/`）
 

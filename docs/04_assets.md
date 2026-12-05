@@ -48,8 +48,15 @@ for (int i = 1; i <= KOM_FILE_COUNT; i++) {
 
 ## 2. KOM v0.3 格式（權威規格）
 
-> **參考實作**：`X2Patcher/kom.cpp`（592 行）＋ `X2Patcher/kom.h`。
-> **不要**參考 `KTDXLIB/KGCMassFileManager.cpp`（那是 v0.1/v0.2 的舊讀取器）。
+> **兩個獨立實作互相印證**：
+> - **寫入端**：`X2Patcher/kom.cpp`（592 行）＋ `X2Patcher/kom.h`
+> - **讀取端**：`KTDXLIB/KGCMassFileManager.cpp` 的 `case 3:` 分支（`LoadMassFile()` L1830-1920、
+>   `_GetMemberFile()` L1930-2090，即**出貨客戶端實際在跑的程式**）
+>
+> 兩者對「標頭大小 72 / 資料區起點 / 成員偏移 = 依 XML 順序累加 `CompressedSize`」
+> **推導出完全相同的結果**（見 §2.3.1 的獨立驗算），這是最強的一致性證據。
+> 但**只有讀取端能定義「什麼是合法檔案」** —— 例如它**不讀 `Algorithm`**（§2.3.1 末）。
+>
 > **實測驗證**：`data042.kom` 的前 72 bytes 與 adler32 皆吻合本規格，11 個成員全部可 inflate。
 
 ### 2.1 檔案佈局
@@ -113,6 +120,44 @@ offset += CompressedSize;
   原始碼用 `uncompress(dst, &dstLen, src, srcLen)`。
 - `Algorithm 1`：LZMA（原始碼在 `X2Patcher` 中未實作解壓，只做搬移；`KGCMassFileManager` 有 LZMA 支援）。
   **實測 `data042.kom` 全部為 `Algorithm 0`**。
+
+### 2.3.1 客戶端讀取器的獨立驗證（`KTDXLIB/KGCMassFileManager.cpp:1830-1920`）
+
+`X2Patcher` 是**寫入端**，真正的**客戶端讀取端**在 `KGCMassFileManager::CMassFile::LoadMassFile()`。
+它的 v3 分支與 §2.2 的公式**完全獨立地推導出同樣的結果**，是本規格最強的一致性證據：
+
+```cpp
+struct MASSFILE_HEADER        { char strVersionInfo[50]; UINT iTotalFileNo; bool bCompressed; };
+//                              → sizeof = 60（50 + pad2 + 4 + 1 + pad3，MSVC 預設對齊）
+struct MASSFILE_MEMBERFILEHEADER { char strFileName[60]; long RealSize, CompressSize, offSet; };
+//                              → sizeof = 72
+
+m_iFileVersion = (strVersionInfo[23]-'0')*10 + strVersionInfo[25]-'0';   // "V.0.3." → 3
+case 3:
+    ReadFile(filetime); ReadFile(adler32); ReadFile(headersize);          // 52+4+4+4 → 到 72
+    ReadFile(header, headersize);                                         // XML 索引
+    long offset = 72 + headersize - (sizeof(MASSFILE_HEADER)
+                                     + sizeof(MASSFILE_MEMBERFILEHEADER) * iTotalFileNo);
+    // 每個 <File>：offSet = offset; offset += CompressSize;
+```
+
+- `strVersionInfo` = `"KOG GC TEAM MASSFILE V.0.3."`，逐字元索引為
+  `... V`(21) `.`(22) **`0`(23)** `.`(24) **`3`(25)** `.`(26)，
+  所以 `(strVersionInfo[23]-'0')*10 + (strVersionInfo[25]-'0')` = **3**。
+  ⇒ 版本號是從**固定偏移的字串**解析出來的，不是二進位欄位；改版時字串格式必須維持等長。
+- 讀取位置 = `posRealDataStart + offSet`
+  = `(60 + 72·count) + (72 + headersize − 60 − 72·count)` = **`72 + headersize`**。
+  ⇒ 與 §2.2 的「資料區起點 = `72 + headerSize`」**完全一致**。
+- **成員順序 = XML 中 `<File>` 的出現順序**（同一段程式碼逐節點 `offset += CompressSize`）。
+
+⚠️ **最重要的發現：客戶端不讀 `Algorithm` 屬性**。
+`_GetMemberFile()` 對所有成員一律呼叫 zlib 的 `uncompress()`（`KGCMassFileManager.cpp:2052`），
+完全沒有 LZMA 分支，`KTDXLIB`/`X2Lib` 也**沒有任何 LZMA 解碼器**（`grep -i lzma` = 0 筆）。
+
+⇒ 結論修正：
+- `Algorithm=1`（LZMA）是 **`X2Patcher` 工具端的概念**，出貨客戶端**無法讀取**。
+- 因此 **所有市售 `.kom` 必須全部是 `Algorithm=0`**，否則客戶端會直接壞掉。
+- 新客戶端實作 `unzlibSync` 即可；LZMA 分支**不需要實作**（若真遇到 `Algorithm=1`，應視為壞檔）。
 
 ### 2.4 Checksum 的真相（重要）
 
@@ -328,11 +373,31 @@ struct KSMBone {
 };
 ```
 
+**固定大小**（`#pragma pack(push,1)`，可直接用常數位移讀）：
+
+| 結構 | 大小 |
+|---|---|
+| `KSMHeader` | 32 B（4+4+4+12+4+4，其中 `m_aksmFrames[]` 是彈性陣列不計入） |
+| `KSMFrame` | **84 B** |
+| `KSMMeshContainer` | 56 B（14 × 4） |
+| `KSMMaterial` | 72 B（`D3DMATERIAL9` 68 + 4） |
+| `KSMBone` | 76 B（64 + 4 + 4 + 4） |
+
 **字串**：`m_dwOffset_Name` 指向 `WORD length`（UTF-16 字元數）緊接 UTF-16LE 內容再 1 個 NUL `wchar_t`
 （同 `.tet` 的 `GetString` 慣例）。
 
+**兩種參照不要混用**：
+
+| 欄位 | 型別 | 語意 |
+|---|---|---|
+| 所有 `m_dwOffset_*` | `DWORD` | **相對於檔案起點的絕對位元組位移**；`0` = 無 |
+| `m_iIndex_FrameSibling` / `m_iIndex_FrameFirstChild` / `m_iIndex_BoneFrame` | `int` | **`KSMFrame` 陣列索引**；`-1` = 無 |
+
 **Frame 樹**：`m_iIndex_FrameSibling` / `m_iIndex_FrameFirstChild` 是**索引**（不是指標），
 -1 表示無。讀取時用索引建樹，並驗證無環、無越界。
+
+⚠️ **`MAX_FRAME_NUM = 255`**（`KTDXDeviceXSkinMesh.h:20`）：舊版的 frame 指標陣列是固定 255，
+超過會溢位且**沒有檢查**。新架構不要沿用上限，但要在匯入時記錄異常模型。
 
 **AnimationController**：`m_dwOffset_AnimationController` 指向 `KTDXAnimationController` 序列化區塊
 （`KAC ` magic + version `0x0100`，由 `D3DXAnimationController` 的狀態序列化而來）。
@@ -573,9 +638,18 @@ function decodeEss(bytes: Uint8Array): string[] {
 ```
 
 **索引定義**：`KTDXLIB/StringID_def1.h` ～ `StringID_def13.h`，
-共 **30,548 個** `STR_ID_*` 名稱（`def1`～`def12` 各 2,501，`def13` 536），
-以 `STR_ID_0` 起連續編號，13 個檔案是「分段的同一張表」（為了編譯速度拆檔）。
-HK 出貨版 `data/general.ess` 的 30,585 行與此幾乎對齊（多 37 筆尚未進 header，屬新增字串）。
+共 **30,536 個不同的 `STR_ID_*` 名稱**（13 個檔案的 `_ENUM(...)` 定義行去重後的數量）。
+以 `STR_ID_0` 起連續編號到 `STR_ID_30534`（**中間 0 個缺號**），外加 **`STR_ID_EMPTY = -1`**（哨兵值）。
+13 個檔案是「分段的同一張表」（為了編譯速度拆檔），每檔開頭有 `#ifdef __NEVER_DEFINED_MACRO__` 包住
+的 `enum {`、結尾再 `};`，所以**單獨看任一檔都不成語法**，必須合併展開。
+
+> 每段結尾的 `STR_ID_2499`（以及 `4999/7499/…/27499`）會**同時出現在兩個相鄰檔案**裡：
+> 上一檔結尾 `_ENUM( STR_ID_2499 )`、下一檔開頭 `_ENUM( STR_ID_2500 = STR_ID_2499 + 1 )`。
+> 這是刻意的「接續錨點」，但也造成**同一名稱計數 30,548 次**（實測）；
+> 真正不同的是 **30,536 個**；重複的 12 個只是「上一個編號」的別名引用，`_ENUM` 展開後仍只宣告一次，語意不受影響。
+> ⇒ 匯出腳本必須**以「定義行」而非「出現次數」計數**，並略過 `#ifdef __NEVER_DEFINED_MACRO__` 區塊。
+
+HK 出貨版 `data/general.ess` 的 30,585 行與此對齊（多 49 條尚未進 header，屬新增字串）。
 `StringTableGeneral.xlsm` 的 `StringTable` sheet（2,614 列）是它的企劃來源，
 欄位 `ID / ENUM / TYPE / STRING`，其中 `ENUM` 就是 `STR_ID_n`。
 
@@ -612,7 +686,7 @@ HK 出貨版 `data/general.ess` 的 30,585 行與此幾乎對齊（多 37 筆尚
 **Web 對映**：
 - 靜態字型：`FontFace` API 載入 TTF，用 Canvas2D 產生 atlas（`OffscreenCanvas` + `measureText`）。
 - 動態文字：DOM overlay（`<div>` + CSS）在 WebGPU canvas 之上，或 Canvas2D layer。
-- **CJK 難點**：30,548 個字串、數千個漢字 ⇒ 不能用「一頁 atlas」。
+- **CJK 難點**：30,536 個字串、數千個漢字 ⇒ 不能用「一頁 atlas」。
   必須用 **SDF atlas（多頁）+ LRU 淘汰**，或用 WebGPU 的 `texture-array` 分頁。
 
 ---

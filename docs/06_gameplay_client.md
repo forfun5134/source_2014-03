@@ -49,7 +49,11 @@ X2/                 exe 入口（WinMain、D3D 初始化、視窗）
 enum X2_STATE {
     XS_INVALID = 0,
     XS_START_UP, XS_LOGIN, XS_JOIN, XS_LOADING,
-    XS_BEGINNING,        // 或 XS_SERVER_SELECT（依 ELSWORD_NEW_BEGINNING）
+#ifdef ELSWORD_NEW_BEGINNING
+    XS_BEGINNING,        // ← 服務版不啟用
+#else
+    XS_SERVER_SELECT,    // ← 服務版走這個（兩者列舉值都是 5）
+#endif
     XS_CREATE_UNIT,
     XS_PVP_LOBBY, XS_PVP_ROOM, XS_PVP_GAME, XS_PVP_RESULT,
     XS_DUNGEON_ROOM, XS_DUNGEON_GAME, XS_DUNGEON_RESULT,
@@ -71,10 +75,22 @@ enum X2_STATE {
 **已死（程式碼被註解）**：
 - `XS_CLASS_CHANGE` → `CX2StateClassChange` 整個 `.cpp` 被註解掉（`X2StateClassChange.cpp:7-141`）。
 - `XS_ARCADE_RESULT/GAME/LOBBY/ROOM` → 同樣被註解（`X2StateArcade*.cpp`）。
-- `XS_BEGINNING` 與 `XS_SERVER_SELECT` 由 `ELSWORD_NEW_BEGINNING` **二選一**：
-  TWHK 服務版啟用 `ELSWORD_NEW_BEGINNING` ⇒ 只有 `XS_BEGINNING` 生效。
+- `XS_BEGINNING` 與 `XS_SERVER_SELECT` 由 `ELSWORD_NEW_BEGINNING` **二選一**
+  （`X2Main.h:762-766`，列舉本身也被 `#ifdef` 切開 ⇒ **兩者的列舉值都是 5**）。
+  **TWHK 服務版 = `XS_SERVER_SELECT`（`CX2StateServerSelect`）**：
+  - `KTDXLIB/InHouse3.h:486` 是 `//#define ELSWORD_NEW_BEGINNING`（已註解）。
+  - 更關鍵：`InHouse*.h` 只在 `_IN_HOUSE_` 時才被 `KTDX.h:492-501` 引入，
+    而 `TW_SERVICE` / `HK_SERVICE` 組態**沒有定義 `_IN_HOUSE_`**
+    （`X2/X2_2010.vcxproj` 的 `PreprocessorDefinitions`；
+    只有 `Debug_TW`、`Debug_HK`、`TW_INTERNAL` 等內部組態有）。
+  ⇒ 出貨版本**根本看不到 `ELSWORD_NEW_BEGINNING` 這個名字**，必然走 `#else` 分支。
 
-⇒ **實際的場景圖有 21 個節點、其中 `XS_BEGINNING`/`XS_SERVER_SELECT` 只會存在一個。**
+⇒ **列舉有 27 個值、`X2Main.cpp` 的 `switch` 有 21 個 `case`；
+服務版實際可達 20 個場景（`XS_BEGINNING` 的那一個 `case` 被編譯掉）。**
+
+> ⚠️ 這也說明 `ADDED_RELATIONSHIP_SYSTEM`（結婚場景 `XS_WEDDING_GAME`）**是啟用的**：
+> 它在 `KTDXLIB/Always.h:1759` 無條件定義（所有組態都會看到），
+> 所以 `case XS_WEDDING_GAME` 會存在，`XS_WEDDING_GAME` 是第 20 個可達狀態。
 
 ### 1.2 `CX2State` 基底（`KTDXStage` 子類）
 
@@ -94,7 +110,7 @@ class CX2State : public CKTDXStage {
 };
 ```
 
-**狀態切換機制**（`X2Main.cpp:5126-5429`）：
+**狀態切換機制**（`X2Main.cpp:5164-5444`，`switch( stateID )` 在 5163 行、`case` 至 5440）：
 `CX2Main::OnFrameMove` 內以 `switch( m_NextStateID )` **`new` 出新的 `CX2State*`**，
 先 `SAFE_DELETE(m_pNowState)`（`m_pNowState = NULL`）再建立新的。
 ⇒ 每次切換都**完整重建**畫面物件（不是物件池）。這是舊架構的效能來源之一。
@@ -103,7 +119,8 @@ class CX2State : public CKTDXStage {
 |---|---|
 | `XS_START_UP` | `CX2StateStartUp` |
 | `XS_LOGIN` / `XS_JOIN` / `XS_LOADING` | `CX2StateLogin` / `Join` / `Loading` |
-| `XS_BEGINNING` | `CX2StateBeginning` |
+| `XS_SERVER_SELECT`（服務版） | `CX2StateServerSelect` |
+| ~~`XS_BEGINNING`~~（內部版） | `CX2StateBeginning` |
 | `XS_CREATE_UNIT` | `CX2StateCreateUnit` |
 | `XS_PVP_LOBBY` / `_ROOM` / `_GAME` / `_RESULT` | `CX2StatePvPLobby` / `PVPRoom` / `PVPGame` / `PVPResult` |
 | `XS_DUNGEON_ROOM` / `_GAME` / `_RESULT` | `CX2StateDungeonRoom` / `DungeonGame` / `DungeonResult` |
@@ -621,15 +638,46 @@ AI 分三層：
 
 ### 6.2 著色器（`.fx` 原始碼在倉庫內）
 
-`X2Viewer/dat/System/FX/` 有 **三個 `.fx`**（共 1,647 行），是**完整的 HLSL 原始碼**：
+倉庫裡有 **三個 `.fx`**（都在 `X2Viewer/dat/System/FX/`，是 X2Viewer 工具專案附帶的副本）：
 
-| 檔案 | 行數 | 內容 |
-|---|---|---|
-| `XRenderer.fx` | 563 | 一般 mesh 渲染 |
-| `XSkinRenderer.fx` | **946** | 骨骼動畫渲染（12 個 technique） |
-| `GCSkin.fx` | 138 | 簡化版 |
+| 檔案 | 行數 | `technique` | `compile` | 有骨骼 palette？ |
+|---|---|---|---|---|
+| `XRenderer.fx` | 563 | **14** | 16 | ✗ 無 `BLENDINDICES`、無 `amPalette` |
+| `XSkinRenderer.fx` | 946 | **14** | **60**（12 組 × 5） | ✓ 有 `amPalette[26]` + `BLENDINDICES` |
+| `GCSkin.fx` | 138 | 2 | 2 | ✗ 極簡版 |
 
-**`XSkinRenderer.fx` 的 12 個 technique（實測）**：
+> ### ⚠️ 倉庫裡的 `.fx` **不是出貨客戶端實際載入的那一份**
+>
+> 1. **執行期只載入 `XRenderer.fx` 一個檔**：
+>    `KTDXLIB/KTDGXRenderer.cpp:1156` 的 `LoadDataFile(L"XRenderer.fx")`
+>    （另一個是 `KTDGPostEffect.cpp:147` 的 `XPostEffect.fx`）。
+>    `XSkinRenderer.fx` 在**整個 C++ 原始碼中只出現在兩行被註解的舊程式碼**裡
+>    （`KTDGXRenderer.cpp:1168`、`:1181`）。
+> 2. **但程式碼要求 19 個 technique**：`KTDGXRenderer::RENDER_TYPE`（`KTDGXRenderer.h:8-36`）
+>    依序是
+>    `RT_REAL_COLOR`、`RT_CARTOON_BLACK_EDGE`、`RT_CARTOON_COLOR_EDGE`、`RT_CARTOON`、
+>    **`RT_ADD_CARTOON_BLACK_EDGE`、`RT_ADD_CARTOON_COLOR_EDGE`、`RT_ADD_CARTOON`**、
+>    `RT_BLACK_EDGE`、`RT_COLOR_EDGE`、8 個 `RT_LIGHT_FLOW_*`、
+>    **`RT_CARTOON_FADE`、`RT_CARTOON_FADE_NONTEX`**，共 **19**（`RT_END`）。
+>    而倉庫的 `.fx` **只有 14 個**，缺的正是
+>    `ADD_CARTOON*`（3 個）與 `CARTOON_FADE*`（2 個）。
+> 3. **程式碼要求骨骼調色盤**：`KTDGXRenderer.cpp:874` 對
+>    `g_amWorldPalette` 呼叫 `SetMatrixArray(..., 20)`，但 `XRenderer.fx` 裡**沒有這個參數**。
+>
+> ⇒ 結論：**KOM 內的 `dat/System/FX/XRenderer.fx` 才是權威版本**
+> （同時含 19 個 technique、`g_amWorldPalette` 與 `BLENDINDICES`，是把倉庫裡
+> `XRenderer.fx` 與 `XSkinRenderer.fx` 合併後的成品）。
+> 倉庫內的兩份是 2010 年前後拆開維護的**工具端副本**，落後於出貨版。
+>
+> **重寫前的必要動作（列入 Phase 0）**：
+> 從 `dataNNN.kom` 取出 `dat/System/FX/XRenderer.fx` 與 `XPostEffect.fx`，
+> 確認 technique 清單 = 19、參數清單 = `g_amWorldPalette` / `g_mWorld` / `g_mViewProj` /
+> `g_mWorldViewProj` / `g_Color` / `g_TexOffSet01` / `g_LightPos` / `g_OutLineColor` /
+> `g_LightFlowPoint` / `g_fTexOffSet2X` / `g_fTexOffSet2Y` / `g_fOutLineWide` /
+> `g_fLightFlowImpact` / `g_fLightFlowWide`（`KTDGXRenderer.cpp:62-100` 的完整清單）。
+> 在那之前，本卷的 WGSL 翻譯以 `XSkinRenderer.fx`（有 palette 的那份）為藍本。
+
+**`XSkinRenderer.fx` 的 14 個 technique（實測）**：
 
 ```
 REAL_COLOR            — 基礎貼圖 × 頂點色
@@ -638,9 +686,12 @@ CARTOON_COLOR_EDGE    — 卡通著色 + 彩邊（2 pass）
 CARTOON               — 純卡通
 BLACK_EDGE            — 純黑邊
 COLOR_EDGE            — 純彩邊
-LIGHT_FLOW_WORLD_X/Y/Z/POINT  — 世界座標流光
-LIGHT_FLOW_LOCAL_X/Y/Z/POINT  — 局部座標流光
+LIGHT_FLOW_WORLD_X/Y/Z/POINT  — 世界座標流光（4）
+LIGHT_FLOW_LOCAL_X/Y/Z/POINT  — 局部座標流光（4）
 ```
+
+（`XRenderer.fx` 的 14 個**名稱完全相同**，只是沒有骨骼分支、
+每個 technique 只有 1 個 `compile` 而非 5 個。）
 
 **頂點格式**（`VS_INPUT`）：
 
@@ -683,10 +734,20 @@ float    g_fOutLineWide, g_fLightFlowImpact, g_fLightFlowWide;
 float    g_fTexOffSet2X, g_fTexOffSet2Y;
 ```
 
-> ⚠️ **兩個 palette 大小**：`KTDXDeviceXSkinMesh.h` 定義 `MATRIX_PALETTE_SIZE_DEFAULT 20`，
-> 而 `XSkinRenderer.fx` 內的 `#ifndef` 預設是 **26**。
-> 實際編譯時由 C++ 端傳入 `20`（`grep` 只有 header 一處 `#define`）。
-> 新架構取 **20**，並在載入時驗證 `KSMHeader` 的 `numFrames ≤ 20`（超過就拆分批次）。
+> ⚠️ **兩個 palette 大小（必須以 C++ 端的 20 為準）**：
+> `KTDXDeviceXSkinMesh.h:22` 是 `#define MATRIX_PALETTE_SIZE_DEFAULT 20`（**唯一的 `#define`**）。
+> `XSkinRenderer.fx:10` 的 `#define ... 26` 被包在 `#ifndef` 裡，只要 C++ 端有定義就不會生效；
+> 而 `KTDXDeviceXSkinMesh.cpp:2716-2718` 明確把 `m_dwNumPaletteEntries` 夾在
+> `MATRIX_PALETTE_SIZE_DEFAULT`（=20）：
+> ```cpp
+> if( dwNumBones > MATRIX_PALETTE_SIZE_DEFAULT )
+>     pMC->m_dwNumPaletteEntries = MATRIX_PALETTE_SIZE_DEFAULT;
+> else
+>     pMC->m_dwNumPaletteEntries = dwNumBones;
+> ```
+> 且 `KTDGXRenderer.cpp:874-876` 送進 `SetMatrixArray(g_amWorldPalette, ..., m_dwNumPaletteEntries)`
+> 的數量就是這個值。⇒ 執行期**上限 20**，`26` 永遠不會出現。
+> 新架構取 **20**，並在載入時驗證 `KSMHeader.numFrames ≤ 20`（超過就拆分批次）。
 
 ### 6.3 固定功能管線（`D3DXCreateEffect` 的混合模式）
 
@@ -704,19 +765,32 @@ AlphaBlendEnable = True; SrcBlend = Zero; DestBlend = Zero; CullMode = CW;   // 
 - `ColorOp/AlphaOp = Modulate` → fragment shader 內的 `texture * diffuse`
 - 多層 `Texture` → 多個 `@binding` sampler + 手動乘
 - `AddressU/V = Clamp` → `GPUSampler.addressModeU = 'clamp-to-edge'`
-- `SrcBlend=Zero, DestBlend=Zero` → 「只寫 stencil / 只寫深度」的特殊管線（黑邊輪廓用）
+- `SrcBlend=Zero, DestBlend=Zero` → **把目標寫成 0（純黑）**，不是「保留 dst」。
+  DX9 的混色式是 `result = src*SrcBlend + dst*DestBlend`，兩個都 `Zero` 就是 **0**。
+  WebGPU 用 `{ srcFactor:'zero', dstFactor:'zero', operation:'add' }` 並讓 `fs` 回 `vec4(0,0,0,1)`。
 
 ### 6.4 卡通著色與黑邊（重點美術特徵）
 
-艾爾之光是**卡通渲染**：
+艾爾之光是**查表式卡通渲染**（不是 shader 內量化光照）：
 
-1. **Main pass**：`CARTOON` technique，`Diffuse = 量化過的光照`（階梯式，不是平滑）。
-2. **Edge pass**：`BLACK_EDGE` technique，
+1. **Main pass**（`CARTOON`）：頂點著色器把 `dot(worldNormal, g_LightPos)` 這個**純量**
+   寫進 `Tex1`（第 2 層貼圖的 U 座標），固定功能管線用
+   `ColorOp[1] = Modulate; ColorArg2[1] = Texture; AddressU[1] = Clamp`
+   去取樣 `Cartoon*.bmp`——**一張 1D 灰階帶狀圖**。
+   ⇒ 明暗階數與臨界值**由美術的 BMP 決定**，程式碼裡沒有任何魔術數字。
+   共 10 張 ramp（`CartoonNormal/Fire/Green/Violet/CounterLight/Damage/Invincible/Petrified/SkyBlue/Scarlet.bmp`）。
+   細節見 `09_webgpu_client.md` §3.4。
+2. **Edge pass**（`BLACK_EDGE`，technique 的第二個 `pass p1`）：
    - `CullMode = CW`（**反向剔除**，只畫背面）
-   - 頂點著色器把頂點沿法線外推 `g_fOutLineWide`
-   - `SrcBlend = Zero, DestBlend = Zero` → 只寫「顏色為黑」但不混合
+   - 頂點著色器：`o.Pos = mul(i.Pos, g_mWorld); o.Pos += mul(i.Normal, g_mWorld) * g_fOutLineWide; o.Pos = mul(o.Pos, g_mViewProj);`
+     ⇒ **在世界空間沿法線外推**（不是螢幕空間均勻擴張，所以粗細會隨視距變化）
+   - `SrcBlend = Zero, DestBlend = Zero` ⇒ `result = 0*src + 0*dst = 0` ⇒ **寫入黑色**
+   - 沒有 `PixelShader`，所以顏色是「頂點色 × 貼圖階段」的預設值，實務上就是黑
 
-⇒ WebGPU 需要**兩個 draw call**（或 geometry shader 模擬，但 WebGPU 無 GS ⇒ 只能兩 pass 或預先展開背面）。
+⇒ WebGPU 需要**兩個 draw call**（WebGPU 無 geometry shader ⇒ 只能兩 pass 或預先展開背面）。
+⚠️ 因為 `SrcBlend=DestBlend=Zero` 會把 framebuffer 寫成 0，
+WebGPU 必須用 `color: { srcFactor: 'zero', dstFactor: 'zero', operation: 'add' }` +
+`fs → vec4(0,0,0,1)`，**不能**用「保留 dst」的 `one/zero`（那會什麼都不畫）。
 
 ### 6.5 渲染管線對照表
 

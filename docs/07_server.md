@@ -719,7 +719,10 @@ class KDBLayer {
 };
 ```
 
-**實際的 SQL 全在 `Common/ODBC/StoredProcedure.cpp`**（實測 1,194 個 `exec dbo.*`）。
+**`exec dbo.*` 共有 1,194 個不同的 SP 名稱**，但**不在單一檔案**：實際散在 **31 個 `.cpp`** 中（其中 27 個是 `*DBThread.cpp`，另 4 個是 `DBConnectionManager.cpp`、`StoredProcedure.cpp` 與金流模組）
+（`GSGameDBThread.cpp`、`CnGameDBThread.cpp`、`ChannelAccountDBThread.cpp`、`LoginDBThread.cpp`…）
+與 `Common/ODBC/StoredProcedure.cpp`（只有 12 處，負責通用查詢包裝）。
+⇒ 抽 SQL 時要掃**整個 `KncWX2Server/`**，不能只讀 `StoredProcedure.cpp`。
 
 ```cpp
 // 形式

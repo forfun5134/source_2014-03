@@ -196,7 +196,7 @@ class KFSM { ... };
 
 ### 3.1 客戶端狀態機 `X2_STATE`
 
-`X2Lib/X2Main.h:756`（TWHK 服務版，`ELSWORD_NEW_BEGINNING` 未定義）：
+`X2Lib/X2Main.h:756`（TWHK 服務版：`ELSWORD_NEW_BEGINNING` 未定義 ⇒ 走 `XS_SERVER_SELECT` 分支）：
 
 | 值 | 名稱 | 對應實作檔 |
 |---|---|---|

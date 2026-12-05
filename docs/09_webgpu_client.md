@@ -14,7 +14,7 @@
 | **執行期直讀 `.kom` v0.3**（不預轉） | 使用者明確要求；也讓資產更新只需換 KOM |
 | **保留原始 ID 與數值** | 協定、DB、EventID 全部依賴 |
 | **desktop-first**（Chrome/Edge 113+） | WebGPU 在 Safari/Firefox 仍落後；不為它們降級功能 |
-| **Web Worker 解壓/解碼** | KOM 解壓（zlib/LZMA）與網格解析會卡主執行緒 |
+| **Web Worker 解壓/解碼** | KOM 解壓（zlib）與網格解析會卡主執行緒 |
 | **單一 render pass 為主** | 卡通著色只有 2–3 個 pass，不需要複雜的 pass graph |
 | **不做 WASM 移植既有 C++** | 保留 DX9 的 C++ 在瀏覽器無意義（見 §12） |
 
@@ -38,7 +38,6 @@
 │  資產                                                │
 │  · KOM 讀取：自製                                    │
 │  · zlib：`fflate`（純 JS，快）                        │
-│  · LZMA：`lzma`（純 JS）                              │
 │  · 紋理：`createImageBitmap`（瀏覽器內建）            │
 │  · 音效：WebAudio + `AudioWorklet`                   │
 ├─────────────────────────────────────────────────────┤
@@ -134,41 +133,93 @@ Renderer
 
 ```ts
 // 一個 skinned mesh 的頂點 = 48 bytes
+// ★ 佈局由 D3DFVF_XYZB4|NORMAL|TEX1|LASTBETA_UBYTE4 決定（KTDXDeviceXSkinMesh.cpp:2190/2300），
+//   不是由 shader 的 struct 順序決定。D3DX 的 FVF 打包順序是
+//   POSITION → β1..β4（最後一個 β 是 LASTBETA_UBYTE4）→ NORMAL → TEX0。
 const VERTEX_LAYOUT: GPUVertexBufferLayout = {
   arrayStride: 48,
   attributes: [
-    { shaderLocation: 0, offset: 0,  format: 'float32x3' }, // POSITION
-    { shaderLocation: 1, offset: 12, format: 'float32x3' }, // NORMAL
-    { shaderLocation: 2, offset: 24, format: 'float32x2' }, // TEXCOORD
-    { shaderLocation: 3, offset: 32, format: 'unorm8x4' },  // BLENDINDICES (4 bytes)
-    { shaderLocation: 4, offset: 36, format: 'float32x3' }, // BLENDWEIGHT (3 floats)
+    { shaderLocation: 0, offset: 0,  format: 'float32x3' }, // POSITION      (12 B)
+    { shaderLocation: 1, offset: 12, format: 'float32x3' }, // BLENDWEIGHT β1..β3 (12 B)
+    { shaderLocation: 2, offset: 24, format: 'unorm8x4' },  // BLENDINDICES = β4 (4 B)
+    { shaderLocation: 3, offset: 28, format: 'float32x3' }, // NORMAL        (12 B)
+    { shaderLocation: 4, offset: 40, format: 'float32x2' }, // TEXCOORD0     (8 B)
   ],
 };
 ```
 
-⚠️ **`BlendIndices` 是 `unorm8x4`**：DX9 的 `D3DDECLTYPE_UBYTE4` 對應 WebGPU 的 `unorm8x4`。
-但 DX9 的 `BLENDINDICES` 對某些 mesh 是 `UBYTE4N`（正規化）——
-`KTDXDeviceXSkinMesh.cpp:2396` 有一段「把 BLENDINDICES 改成 D3DCOLOR」的特例：
+### 3.2.1 頂點佈局的推導（`D3DFVF_XYZB4 | NORMAL | TEX1 | LASTBETA_UBYTE4`）
+
+| 偏移 | 大小 | 語意 | 來源 |
+|---|---|---|---|
+| 0 | 12 | `POSITION` (`float3`) | `XYZ` |
+| 12 | 12 | `BLENDWEIGHT` β1, β2, β3 (`float3`) | `B4` 的前 3 個 β |
+| **24** | **4** | **`BLENDINDICES`（第 4 個 β）** (`UBYTE4`) | `LASTBETA_UBYTE4` |
+| 28 | 12 | `NORMAL` (`float3`) | `NORMAL` |
+| 40 | 8 | `TEXCOORD0` (`float2`) | `TEX1` |
+| **合計** | **48** | | |
+
+三個容易搞錯的點：
+
+1. **`BLENDINDICES` 夾在 `BLENDWEIGHT` 與 `NORMAL` 之間**，不是放在最後。
+   因為 `LASTBETA_UBYTE4` 的意義是「**β 序列的最後一個**改用 UBYTE4」，
+   而 β 序列在 FVF 中緊接 `POSITION` 之後。
+2. **`BlendWeights` 只有 3 個 `float`，但 β 有 4 個** —— 第 4 個 β 就是 `BLENDINDICES` 的位置。
+   這與 §3.3 `VS_Skin()` 的「`fLastWeight = 1 - Σ前3`」完全對應：
+   shader 把第 4 根的權重算出來，而不是從頂點讀。
+3. **`.x` 原始檔的宣告順序不同**（`XSkinRenderer.fx` 的 `VS_INPUT` 寫的是
+   `Pos, BlendWeights, BlendIndices, Normal, Tex0`——與上表一致，
+   但 `XRenderer.fx` 的非骨骼版是 `Pos, Normal, Diffuse, Tex0`）。
+   HLSL 的語意綁定是**依 semantic 名稱**，不是 struct 順序，
+   所以兩份 `.fx` 都能吃同一份 vertex buffer（非骨骼版只是忽略 BLEND* 欄位）。
+
+#### `BlendIndices` 的位元組順序（**必須在匯入期處理，不能在 GPU 端處理**）
+
+`KTDXLIB/KTDXDeviceXSkinMesh.cpp:2395-2402` 有一段**強制改寫**宣告的程式碼：
 
 ```cpp
-if ((pDeclCur->Usage == D3DDECLUSAGE_BLENDINDICES) && (pDeclCur->UsageIndex == 0))
-    pDeclCur->Type = D3DDECLTYPE_D3DCOLOR;   // ← 因為某個 Max 匯出外掛寫錯
+pDeclCur = pDecl;
+while( pDeclCur->Stream != 0xff ) {
+    if( ( pDeclCur->Usage == D3DDECLUSAGE_BLENDINDICES ) && ( pDeclCur->UsageIndex == 0 ) )
+        pDeclCur->Type = D3DDECLTYPE_D3DCOLOR;      // ← 一律改成 D3DCOLOR
+    pDeclCur++;
+}
+this->MeshData.pMesh->UpdateSemantics( pDecl );
 ```
 
-⇒ 新架構必須**在載入時偵測**：「若 `BlendIndices` 的 4 個 byte 各自 ≥ 0 且 < numFrames，
-就是正常的 UBYTE4；若值看起來像 0-255 的顏色，需要除以 255 還原」。實務上：
+**為什麼要改成 `D3DCOLOR`**：因為 shader 裡用 `D3DCOLORtoUBYTE4()` 還原索引（§3.3 的 `VS_Skin`）。
+`D3DCOLOR` 在記憶體中是 `A8R8G8B8`（**little-endian 讀出來是 `B,G,R,A`**），
+`D3DCOLORtoUBYTE4` 會再把它反轉成 `(B,G,R,A)` → `float4` → `int4`。
+⇒ 兩次反轉剛好還原成 `.x` = 第 0 根骨骼。**但這是「兩次交換」的巧合**，不能只看其中一次。
+
+**新架構的處理（重要）**：
+
+- WebGPU 的 `'unorm8x4'` 是**逐位元組照順序**讀（`x` = `byte[0]`），**沒有** `D3DCOLORtoUBYTE4` 的反轉。
+- 所以若直接把 `D3DCOLOR` 佈局的記憶體丟給 `unorm8x4`，得到的是 `B,G,R,A` 的**反向順序**。
+- 正確做法：**在匯入期把 4 個位元組依 `D3DCOLORtoUBYTE4` 的定義重排一次**，
+  之後 GPU 端就只要單純 `unorm8x4` → `vec4<u32>`：
 
 ```ts
-function fixBlendIndices(tuple: Uint8Array, numFrames: number): Uint32Array {
-  // 若任一 index >= numFrames，假設是 UBYTE4N（除以 255 的顏色）
-  const looksNormalized = tuple.some(b => b >= numFrames);
-  if (!looksNormalized) return new Uint32Array(tuple);
-  // 還原：原本的值 = round(b / 255) * 255 … 無法還原，只能丟棄
-  throw new Error('BLENDINDICES appears normalized (legacy exporter bug)');
+// 匯入期（x2tool 或 KomMemberReader 的解碼步驟）
+// D3DCOLOR 記憶體 = [B, G, R, A]；D3DCOLORtoUBYTE4 產生 (B,G,R,A) 對應到 .x,.y,.z,.w
+// 也就是「第 0 根骨骼 = byte[0]」，兩次反轉抵銷 ⇒ 直接照記憶體順序讀即可。
+// ⚠️ 但必須在 Shader 端確認：unorm8x4 給的 x,y,z,w 就是 (B,G,R,A)，
+//    與 D3DCOLORtoUBYTE4 的輸出「同序」⇒ 不需要再重排。
+function decodeJointIndices(raw: Uint8Array /* A8R8G8B8 記憶體序 = B,G,R,A */): [number,number,number,number] {
+  return [raw[0], raw[1], raw[2], raw[3]];   // = (B, G, R, A) = D3DCOLORtoUBYTE4 的輸出
 }
 ```
 
-（實務上這個特例影響極少數舊模型，可先忽略並記錄。）
+> ⚠️ **這一項必須用「視覺驗證」確認，不能只靠推論**：
+> 找一個骨骼編號差異明顯的模型（例如左手劍），確認渲染後左右不顛倒、關節不扭曲。
+> 若發現索引順序錯，把上面 4 個位元組改成 `[raw[2], raw[1], raw[0], raw[3]]`
+> （即 R,G,B,A）即可 —— 兩種寫法都要留成測試案例。
+
+**另外**：`KTDXDeviceXSkinMesh.cpp:2190` / `:2300` 會把所有 mesh 的 FVF
+**強制升級成 `D3DFVF_XYZB4 | NORMAL | TEX1 | LASTBETA_UBYTE4`**：
+⇒ 不論原始匯出檔有幾根骨骼權重（`XYZB1..XYZB4`），**執行期一律是 4 個 β（權重）**，
+最後一個 β 是 `UBYTE4`（用來存 index）。這解釋了為什麼 `.x` 的原始頂點格式五花八門，
+但進入渲染器時**佈局永遠是固定的**（也就本節的 48-byte）。
 
 ### 3.3 骨骼蒙皮（取代 DX9 的 shader 陣列）
 
@@ -192,11 +243,11 @@ struct Uniforms {
 @group(0) @binding(3) var tex : texture_2d<f32>;
 
 struct VSIn {
-  @location(0) pos     : vec3<f32>,
-  @location(1) normal  : vec3<f32>,
-  @location(2) uv      : vec2<f32>,
-  @location(3) joints  : vec4<u32>,
-  @location(4) weights : vec3<f32>,
+  @location(0) pos     : vec3<f32>,   // POSITION
+  @location(1) weights : vec3<f32>,   // BLENDWEIGHT β1..β3
+  @location(2) joints  : vec4<f32>,   // BLENDINDICES（β4，unorm8x4 進來的值是 0..1）
+  @location(3) normal  : vec3<f32>,   // NORMAL
+  @location(4) uv      : vec2<f32>,   // TEXCOORD0
 };
 
 struct VSOut {
@@ -208,30 +259,76 @@ struct VSOut {
 @vertex
 fn vs_main(in: VSIn) -> VSOut {
   var skinned = vec4<f32>(0.0);
-  var normal  = vec3<f32>(0.0);
+  var normal  = vec4<f32>(0.0);
 
   if (u.numBones == 0u) {
     skinned = vec4<f32>(in.pos, 1.0);
-    normal  = in.normal;
+    normal  = vec4<f32>(in.normal, 0.0);
   } else {
-    for (var i = 0u; i < 3u; i = i + 1u) {
-      let w = in.weights[i];
-      if (w == 0.0) { continue; }
-      let m = palette[in.joints[i]];
-      skinned += (m * vec4<f32>(in.pos, 1.0)) * w;
-      normal  += (m * vec4<f32>(in.normal, 0.0)).xyz * w;
+    // ★ 必須完全照抄 VS_Skin()（XSkinRenderer.fx:43-62）
+    let weights  = in.weights;                   // 3 個 float
+    let joints   = in.joints;                    // unorm8x4 → 0..1，下面還原成索引
+    let numBones = u.numBones;
+
+    // ★ 只有 1 根骨骼時，index 存在「第 4 個 β」也就是 joints.x（見 §3.2.1）
+    //   VS_Skin() 的迴圈條件 (iBone < iNumBones - 1) 在 numBones==1 時不執行，
+    //   接著用 aiIndices[numBones-1] = aiIndices[0] 取矩陣、權重 1.0。
+    if (numBones == 1u) {
+      let m = palette[u32(joints.x * 255.0 + 0.5)];
+      skinned = m * vec4<f32>(in.pos, 1.0);
+      normal  = m * vec4<f32>(in.normal, 0.0);
+    } else {
+      var lastWeight = 1.0;
+      for (var i = 0u; i < 3u && i < numBones - 1u; i = i + 1u) {
+        let w = weights[i];
+        lastWeight -= w;
+        let m = palette[u32(joints[i] * 255.0 + 0.5)];
+        skinned += (m * vec4<f32>(in.pos, 1.0)) * w;
+        normal  += (m * vec4<f32>(in.normal, 0.0)) * w;
+      }
+      let mLast = palette[u32(joints[numBones - 1u] * 255.0 + 0.5)];
+      skinned += (mLast * vec4<f32>(in.pos, 1.0)) * lastWeight;
+      normal  += (mLast * vec4<f32>(in.normal, 0.0)) * lastWeight;
     }
   }
 
   var out: VSOut;
   out.clip   = u.worldViewProj * skinned;
   out.uv     = in.uv;
-  out.normal = normalize(normal);
+  out.normal = normalize(normal.xyz);
   return out;
 }
 ```
 
-**關鍵**：DX9 版為了 96 個常數暫存器的限制，編譯了 **5 份 shader**（0/1/2/3/4 骨骼）。
+⚠️ **蒙皮的兩個非直覺細節（照抄 `XSkinRenderer.fx` 的 `VS_Skin()`，`XSkinRenderer.fx:43-62`）**：
+
+1. **第 4 根骨骼的權重是算出來的**，不是從頂點讀的：
+   ```hlsl
+   float fLastWeight = 1.0;
+   for( int iBone = 0; (iBone < 3) && (iBone < iNumBones - 1); ++iBone ) {
+       fWeight = afBlendWeights[iBone];
+       fLastWeight -= fWeight;          // ← 累減
+       ...
+   }
+   vOutput.vPos.xyz += mul( vInput.vPos, amPalette[ aiIndices[ iNumBones - 1 ] ] ) * fLastWeight;
+   ```
+   ⇒ 頂點只存 **3 個 weight** + **4 個 index**，第 4 個 weight 由 shader 補足。
+   （這正是 `VS_INPUT` 只有 `float3 BlendWeights` 卻有 `float4 BlendIndices` 的原因。）
+2. **index 走 `D3DCOLORtoUBYTE4` 還原**：
+   ```hlsl
+   int aiIndices[4] = (int[4]) D3DCOLORtoUBYTE4( vInput.vBlendIndices );
+   ```
+   `D3DCOLOR` 是 `A8R8G8B8`，`D3DCOLORtoUBYTE4` 會**反轉順序**成 `(B,G,R,A)`。
+   ⇒ 若直接照 WebGPU 的 `unorm8x4` 讀，joint 索引的**位元組順序會相反**。
+   在匯入 `.x`/KSM 時就要把索引重排成 `x,y,z,w` 的直觀順序（見 §3.2 的 48-byte 佈局）。
+3. **`CurNumBones` 預設值是 3**（`XSkinRenderer.fx:64` 的 `int CurNumBones = 3;`），
+   由 C++ 端在每次 `DrawFrame` 前覆寫成 `m_dwNumPaletteEntries`。
+
+**關鍵**：DX9 版為了 vs_1_1 只有 96 個常數暫存器（`c0-c95`）的限制，
+**每個 technique 編譯了 5 份 shader 變體**（0/1/2/3/4 骨骼），以 `vsArray*11[5]` 陣列索引。
+實測 `XSkinRenderer.fx` 共 **12 組 × 5 = 60 個 `compile`**
+（`vsArrayRealColor11`、`vsArrayCartoon11`、`vsArrayBlackEdge11`、`vsArrayColorEdge11`、
+`vsArray{X,Y,Z,Point}FlowWorld11`、`vsArray{X,Y,Z,Point}FlowLocal11`）。
 WebGPU 用 **storage buffer + 迴圈**，只需 **1 份**，且 `numBones` 是 uniform。
 
 ⚠️ **座標系**：D3D 左手 → WebGPU 右手。
@@ -244,67 +341,123 @@ const finalProj = mat4.multiply(proj, flip);
 // pipeline.primitive.cullMode = 'front'（因為座標系反轉，原 'back' 變 'front'）
 ```
 
-### 3.4 卡通著色（`CARTOON` technique）
+### 3.4 卡通著色（`CARTOON` technique）—— **查表式 toon ramp，不是 shader 內量化**
 
-從 `XSkinRenderer.fx` 的 `VertCartoon` / 像素階段推出：
+⚠️ **這一節推翻了「在 fragment shader 內把 `ndotl` 量化成 3 階」的常見做法。**
+實際的 `XSkinRenderer.fx` / `XRenderer.fx` 用的是**固定功能貼圖階段（texture stage）的查表**：
+
+```hlsl
+// 頂點著色器（VertCartoon，XRenderer.fx:87-110）
+o.Pos = mul( i.Pos, g_mWorldViewProj );
+float4 vNor = normalize( mul( i.Normal, g_mWorld ) );
+o.Tex0 = i.Tex0 + g_TexOffSet01.xy;      // 主貼圖 UV（可捲動）
+o.Tex1 = dot( vNor, g_LightPos );        // ★ 純量！當成第 2 層貼圖的 U 座標
+o.Tex2 = i.Tex0 + float2( g_fTexOffSet2X, g_fTexOffSet2Y );  // 第三層 UV
+o.Diffuse = g_Color;
+```
+
+```hlsl
+// pass p0（CARTOON，XRenderer.fx:348-378）
+ColorOp[0] = Modulate; ColorArg1[0] = Texture; ColorArg2[0] = Diffuse;
+ColorOp[1] = Modulate; ColorArg1[1] = Current; ColorArg2[1] = Texture;
+AddressU[1] = Clamp;                      // ★ 只在 U 方向夾住
+ColorArg1[2] = Current; ColorArg2[2] = Texture;   // 第三層（UV 捲動貼圖）
+```
+
+DX9 固定功能管線的 `TexCoordIndex[i]` 預設等於 `i`，所以：
+
+| Stage | 取樣座標 | 貼圖 | 作用 |
+|---|---|---|---|
+| 0 | `Tex0`（+`g_TexOffSet01`） | 角色主貼圖 | `mainTex * g_Color` |
+| 1 | `Tex1` = `dot(worldNormal, g_LightPos)`，V 恆為 0，`Clamp` | **`CartoonNormal.bmp`（1D ramp）** | **卡通明暗帶** |
+| 2 | `Tex2` = `Tex0 + (g_fTexOffSet2X, g_fTexOffSet2Y)` | 選用貼圖（UV 捲動） | 流動/特效層 |
+
+⇒ **「3 階」不是寫死的常數，而是 `CartoonNormal.bmp` 這張 1D 灰階帶狀圖的內容**。
+量化階數、臨界值、明暗比全部由美術在 BMP 裡決定。
+
+**10 張 ramp 貼圖**（`KTDGXRenderer.h` 的 `CARTOON_TEX_TYPE`、`KTDGXRenderer.cpp:1226-1266`）：
+
+| `cartoonTexType` | 檔案 | 用途 |
+|---|---|---|
+| `CTT_NORMAL` (0) | `CartoonNormal.bmp` | 一般 |
+| `CTT_RED` | `CartoonFire.bmp` | 燃燒 |
+| `CTT_GREEN` | `CartoonGreen.bmp` | 中毒 |
+| `CTT_VIOLET` | `CartoonViolet.bmp` | 暗屬 |
+| `CTT_NORMAL_COUNTER` | `CartoonCounterLight.bmp` | 逆光 |
+| `CTT_DAMAGE` | `CartoonDamage.bmp` | 受擊閃白 |
+| `CTT_INVINCIBLE` | `CartoonInvincible.bmp` | 無敵 |
+| `CTT_PETRIFIED` | `CartoonPetrified.bmp` | 石化 |
+| `CTT_SKYBLUE` | `CartoonSkyBlue.bmp` | 冰凍 |
+| `CTT_SCARLET` | `CartoonScarlet.bmp` | 出血 |
+
+WebGPU 對應（**不要改寫成 if/else 量化**，否則美術要重調所有狀態色）：
 
 ```wgsl
-// cartoon.wgsl — 量化光照（VSOut 需額外帶世界座標）
-// 在 vs_main 內補：out.worldPos = (u.world * skinned).xyz;
-struct VSOut {
+struct VOut {
   @builtin(position) clip : vec4<f32>,
-  @location(0) uv         : vec2<f32>,
-  @location(1) normal     : vec3<f32>,
-  @location(2) worldPos   : vec3<f32>,
+  @location(0) uv0        : vec2<f32>,   // Tex0 (+g_TexOffSet01)
+  @location(1) ndotl      : f32,         // dot(worldNormal, g_LightPos)
+  @location(2) uv2        : vec2<f32>,   // Tex2
 };
 
+@group(0) @binding(0) var samp     : sampler;
+@group(0) @binding(1) var texMain  : texture_2d<f32>;   // 角色主貼圖
+@group(0) @binding(2) var texRamp  : texture_2d<f32>;   // CartoonXxx.bmp
+@group(0) @binding(3) var texExtra : texture_2d<f32>;   // 第三層（可為 1x1 白）
+
 @fragment
-fn fs_cartoon(in: VSOut) -> @location(0) vec4<f32> {
-  let base = textureSample(tex, texSampler, in.uv) * u.color;
-  let n = normalize(in.normal);
-  let l = normalize(u.lightPos.xyz - in.worldPos);
-  let ndotl = max(dot(n, l), 0.0);
-
-  // 量化成 3 階（暗 / 中 / 亮）—— 階梯值需與 .fx 的 ps_* 比對校正
-  var shade: f32;
-  if (ndotl < 0.33)      { shade = 0.55; }
-  else if (ndotl < 0.66) { shade = 0.78; }
-  else                   { shade = 1.0; }
-
-  return vec4<f32>(base.rgb * shade, base.a);
+fn fs_cartoon(in: VOut) -> @location(0) vec4<f32> {
+  let c0 = textureSample(texMain, samp, in.uv0) * u.color;
+  // 用 1D 座標取 ramp：v 取 0.5（置中），u 用 clamp 的 ndotl
+  let ramp = textureSample(texRamp, samp, vec2(clamp(in.ndotl, 0.0, 1.0), 0.5));
+  let c1 = c0 * ramp;
+  let c2 = textureSample(texExtra, samp, in.uv2);
+  return vec4<f32>(c1.rgb * c2.rgb, c1.a);      // 第三層只乘 rgb（AlphaOp[2]=SelectArg1）
 }
 ```
 
-⚠️ **實際的階梯值需從 `.fx` 的 `ps_*` 函式確認**（`XSkinRenderer.fx` 的像素著色器本體）。
-若無法完全確定，用**視覺比對**（同一模型在舊版與新版截圖比較）校正。
+> ⚠️ **`AddressU[1] = Clamp` 只在 U 方向**，V 方向用預設（`Wrap`）——因為 V 恆為 0 所以無影響，
+> 但 sampler 仍建議建兩個：`rampSampler`（`addressModeU:'clamp-to-edge'`, `addressModeV:'repeat'`）。
+
+> **`g_LightPos` 語意**：它是**已經 normalize 過的世界空間方向向量**（不是位置），
+> 因為 `VertCartoon` 直接 `dot(vNor, g_LightPos)` 而沒有做 `lightPos - pos`。
+> ⇒ 這是**平行光**（單一方向），沒有點光源。若要支援多光源必須在 C++ 端合成。
 
 ### 3.5 黑邊（`BLACK_EDGE` technique）
 
-DX9 的做法：
+DX9 的做法（`XRenderer.fx` / `XSkinRenderer.fx` 的 `pass p1`）：
 ```hlsl
-pass p1 {                       // 第二次繪製
+pass p1 {                       // CARTOON_BLACK_EDGE 的第二個 pass
   AlphaBlendEnable = True;
-  SrcBlend = Zero; DestBlend = Zero;   // 只寫，不混合
+  SrcBlend = Zero; DestBlend = Zero;   // ★ 結果 = 0*src + 0*dst = 0（純黑）
   CullMode = CW;                       // 反向剔除（只畫背面）
   VertexShader = vsArrayBlackEdge11[CurNumBones];
 }
-// 頂點著色器內：pos += normal * g_fOutLineWide
 ```
 
-WebGPU 對應：
+頂點著色器（`VertBlackEdge`，`XRenderer.fx:113-124`）——**在世界空間沿法線外推**：
+
+```hlsl
+o.Pos  = mul( i.Pos,  g_mWorld );
+float4 vNor = mul( i.Normal, g_mWorld );
+o.Pos  = o.Pos + vNor * g_fOutLineWide;     // ★ 世界空間、未 normalize
+o.Pos  = mul( o.Pos, g_mViewProj );
+```
+
+⚠️ 注意三個與「常見寫法」不同之處：
+1. **`vNor` 沒有 `normalize()`** ⇒ 法線長度會直接影響外推量（`.x` 資產若法線未歸一，粗細就會不一致）。
+2. **在世界空間外推**，所以粗細隨透視自然變化，**不要**改成螢幕空間均勻擴張（會與原版不一致）。
+3. **沒有 Pixel Shader** ⇒ 顏色來自「頂點色 × 貼圖階段」的預設值，實務上是黑。
+
+WebGPU 對應（**照抄世界空間外推，不要改螢幕空間**）：
 
 ```wgsl
 @vertex
 fn vs_black_edge(in: VSIn) -> @builtin(position) vec4<f32> {
-  // 與 vs_main 相同的蒙皮
-  var skinned = ...;
-  var normal  = ...;
-
-  // 沿法線外推（螢幕空間外推更穩定）
-  let clip = u.worldViewProj * skinned;
-  let n_clip = u.worldViewProj * vec4<f32>(normal, 0.0);
-  let offset = normalize(n_clip.xy) * u.outlineWide * clip.w;
-  return vec4<f32>(clip.xy + offset, clip.z, clip.w);
+  let skinned = skin_position(in);          // 與 vs_main 共用
+  let wnormal = skin_normal(in);            // 不 normalize（保留原長度）
+  let world   = skinned + vec4<f32>(wnormal * u.outlineWide, 0.0);
+  return u.viewProj * world;
 }
 ```
 
@@ -322,30 +475,33 @@ const edgePipeline = device.createRenderPipeline({
   fragment: {
     targets: [{
       format: 'bgra8unorm',
-      blend: {                     // SrcBlend=Zero, DestBlend=Zero 的等價
-        color: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-        alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      blend: {                     // 等價於 DX9 的 SrcBlend=Zero, DestBlend=Zero
+        color: { srcFactor: 'zero', dstFactor: 'zero', operation: 'add' },
+        alpha: { srcFactor: 'zero', dstFactor: 'zero', operation: 'add' },
       },
-      writeMask: GPUColorWrite.RED | GPUColorWrite.GREEN | GPUColorWrite.BLUE,
     }],
   },
 });
 ```
 
-⚠️ `SrcBlend=Zero, DestBlend=Zero` 在 DX9 的語意是「**結果為 0**」（不是「保留 dest」）。
-所以是「把像素寫成黑色」。WebGPU 的 `{src: 'zero', dst: 'one'}` 是「結果 = 0 + dest」= 保留 dest，
-**不等價**！
+⚠️ `SrcBlend=Zero, DestBlend=Zero` 在 DX9 的語意是 `result = src*0 + dst*0 = 0`
+⇒ **把像素寫成黑色**（不是「保留 dest」）。
 
-真正的等價是：**fragment 著色器直接 `return vec4(0,0,0,1)`，blend 設 `src:'one', dst:'zero'`（覆寫）**。
+**釐清三個容易誤讀的寫法**：
 
-```wgsl
-@fragment
-fn fs_black_edge() -> @location(0) vec4<f32> {
-  return vec4<f32>(0.0, 0.0, 0.0, 1.0);       // 純黑
-}
-```
+| 寫法 | WebGPU blend | 結果 | 是否正確 |
+|---|---|---|---|
+| `{zero, zero}` | 直接對應 DX9 | **寫入 0（黑）** | ✅ 正確、且最忠實 |
+| `{zero, one}` | 結果 = dest | 保留原色，等於什麼都沒畫 | ❌ 錯 |
+| `{one, zero}` + `fs` 回黑 | 覆寫成黑 | 視覺上相同，但 **alpha 也一併覆寫** | ⚠️ 可用但不精確 |
 
-⇒ 這是一個**必須實測驗證**的細節（DX9 的 blend 組合語意容易誤讀）。
+⇒ **用 `{zero, zero}`，並讓 `fs` 回任意值**（`{0,0,0,1}` 最直覺）。
+`{zero, zero}` 的缺點是「若目標是浮點 framebuffer 且 dst 為 NaN/Inf，`0*NaN` 仍是 NaN」，
+但 bgra8unorm 不會有此問題。
+
+⚠️ **`writeMask` 不要限制成 RGB**：DX9 的 `AlphaBlendEnable=True` 且 `AlphaArg` 未特別指定，
+alpha 預設會跟著 `AlphaBlend` 走；原版沒有 `AlphaTest` 也沒有特別遮罩，
+所以要保留 alpha 通道的寫入行為（我們用 `{zero,zero}` 時 alpha 也被寫成 0 —— 這與原版一致）。
 
 ### 3.6 貼圖變換（`.xet` / `.tet`）
 
@@ -430,7 +586,7 @@ KomLocator（知道「哪個檔在 173 個 KOM 的哪一個」）
 KomArchive（單一 .kom：header + XML 清單 + Range 取成員）
    │  ← 用 HTTP Range 只抓需要的成員
    ▼
-KomMemberReader（解壓：zlib / LZMA）
+KomMemberReader（解壓：zlib）
 ```
 
 ### 4.2 `KomArchive`
@@ -487,25 +643,28 @@ export class KomArchive {
     const m = this.members.get(name);
     if (!m) throw new Error(`member not found: ${name}`);
     const raw = new Uint8Array(await rangeFetch(this.url, m.offset, m.offset + m.compressedSize - 1));
-    if (m.checksum !== 0 && adler(1, raw) !== m.checksum) throw new Error(`checksum fail: ${name}`);
-    if (m.algorithm === 0) return inflateRaw(raw);       // ⚠️ 見下
-    if (m.algorithm === 1) return lzmaDecompress(raw);
-    throw new Error(`unknown algorithm ${m.algorithm}`);
+    // Checksum = 壓縮資料的 Adler-32；但多數檔案填 1（未計算）→ 要容忍
+    if (m.checksum > 1 && adler(1, raw) !== m.checksum) throw new Error(`checksum fail: ${name}`);
+    if (m.algorithm !== 0) {
+      // Algorithm=1（LZMA）在出貨客戶端「不存在」解碼器（04_assets.md §2.3.1）→ 視為壞檔
+      throw new Error(`unsupported algorithm ${m.algorithm}: ${name}`);
+    }
+    return unzlibSync(raw);                              // zlib 容器，不是 raw deflate
   }
 }
 ```
 
-⚠️ **`Algorithm 0` 是「zlib 格式（有 2 byte header）」還是「raw deflate」？**
-`X2Patcher/kom.cpp` 用 zlib 的 `uncompress()`，那是 **zlib 格式（含 2-byte header + 4-byte adler32 trailer）**。
+✅ **`Algorithm 0` 已確認是「zlib 容器」（RFC 1950）**，不是 raw deflate：
 
-所以：
+- 寫入端 `X2Patcher` 與出貨客戶端 `KTDXLIB/KGCMassFileManager.cpp:2052` **都呼叫 zlib 的
+  `uncompress()`**，該函式的參數格式就是 zlib 容器（2-byte header + deflate + 4-byte Adler-32 trailer）。
+- 客戶端對**所有**成員一律走這條路徑，沒有任何 `Algorithm` 判斷
+  ⇒ 市售 `.kom` 100% 是 zlib 容器（`04_assets.md` §2.3.1）。
+
 ```ts
 import { unzlibSync } from 'fflate';
-if (m.algorithm === 0) return unzlibSync(raw);    // 不是 inflateRawSync！
+return unzlibSync(raw);    // ← 不是 inflateRawSync（會少讀 2 byte header 而失敗）
 ```
-
-⇒ **必須先驗證**：取一個已知成員，用 `unzlibSync` 與 `inflateRawSync` 各試一次，看哪個成功。
-（文件與 `kom.cpp` 都指向 `uncompress` ⇒ zlib 容器。）
 
 ### 4.3 在 Worker 中做
 
@@ -677,8 +836,30 @@ export function parseKsm(buf: Uint8Array): KsmModel {
 }
 ```
 
-⚠️ **`offset_*` 是「相對於檔案起點」的絕對位移**，不是相對前一筆。
-`-1` 表示「無」（`sibling` / `firstChild`）。
+⚠️ **兩種完全不同的「參照」不要混用**（`KTDXDeviceXSkinMesh.cpp:24-45` 的 `#pragma pack(push,1)` 結構）：
+
+| 欄位 | 型別 | 語意 |
+|---|---|---|
+| `m_dwOffset_Name`、`m_dwOffset_MeshContainer`、`m_dwOffset_AnimationController`、`m_dwOffset_Materials`、`m_dwOffset_Vertices`、`m_dwOffset_Indices`、`m_dwOffset_Attributes`、`m_dwOffset_Bones`、`m_dwOffset_Influences`、`m_dwOffset_NextMeshContainer`、`m_dwOffset_TextureFilename` | `DWORD` | **相對於檔案起點的絕對位元組位移**；`0` 表示「無」 |
+| `m_iIndex_FrameSibling`、`m_iIndex_FrameFirstChild`、`m_iIndex_BoneFrame` | `int` | **`KSMFrame` 陣列的索引**（不是位移）；**`-1`** 表示「無」 |
+
+⇒ 字串/資料用**位移**、骨架樹用**索引**。把 `-1` 當位移用會讀到檔尾，
+把 `0` 當索引用會指到根節點 —— 兩者都是常見的實作 bug。
+
+**各結構的固定大小**（`pack(1)`，可直接用 `DataView` 的常數位移讀）：
+
+| 結構 | 大小 | 組成 |
+|---|---|---|
+| `KSMHeader` | **32 B** | 4+4+4+12+4+4 |
+| `KSMFrame` | **84 B** | 4 + 64(`D3DXMATRIX`) + 4 + 4 + 4 + 4 |
+| `KSMMeshContainer` | **56 B** | 14 × 4 |
+| `KSMMaterial` | **72 B** | 68(`D3DMATERIAL9`) + 4 |
+| `KSMBone` | **76 B** | 64 + 4 + 4 + 4 |
+
+⚠️ **`MAX_FRAME_NUM = 255`**（`KTDXDeviceXSkinMesh.h:20`）——
+`m_apFrameList` / `m_apDrawFrameList` 都是**固定 255 的陣列**（`ZeroMemory(..., MAX_FRAME_NUM)`）。
+⇒ 舊版對「骨架節點數 > 255」的模型會直接溢位（無檢查）。
+新架構不要沿用這個上限，但**必須在匯入時檢查**，遇到 >255 的模型要記錄（可能是資料異常或舊版從未載入過）。
 
 ---
 
@@ -1484,7 +1665,7 @@ test('village frame time < 16.6ms', async () => {
 | **連段判定手感** | 玩家抱怨 | 用「輸入緩衝」+ 可調參數，實測校正 |
 | **骨骼數 > 20** | 部分模型無法畫 | 分批（同一模型拆成兩個 draw call，各用一套 palette） |
 | **音效 OGG 在 Safari** | 無聲 | 預轉 m4a + 偵測 |
-| **KOM 的 LZMA 成員** | 解壓失敗 | `lzma` 套件；若無成員使用則可先不實作 |
+| **KOM 的 LZMA 成員** | 解壓失敗 | **不存在**：出貨客戶端無 LZMA 解碼器（`04_assets.md` §2.3.1）；遇到 `Algorithm=1` 直接視為壞檔 |
 | **`.tet` 有些是 Lua** | 解析失敗 | 嗅探（`AddRect` 開頭 ⇒ 走 Lua 路徑） |
 | **記憶體（3 GB 資產 + GPU）** | 瀏覽器 crash | 嚴格 LRU；不在記憶體保留原始位元組 |
 

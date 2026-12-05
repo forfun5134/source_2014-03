@@ -808,7 +808,7 @@ C. 舊 client + 新 server(via compat) + 新 DB   （過渡）
 - [ ] 匯出 21 個資料庫的 DDL
 - [ ] 產生 `schema.prisma`（用 `prisma db pull` 對舊 DB 生成初版，再人工整理）
 - [ ] 建立 21 個「屬性測試」：`gup_create_unit` / `gup_insert_item` / … 每個 SP 一組
-- [ ] 從 `StoredProcedure.cpp` 抽出全部 **1,194 個 `exec dbo.*`** 呼叫，逐一標記：
+- [ ] 從**整個 `KncWX2Server/`（31 個 `.cpp`，主體是 `*DBThread.cpp`）** 抽出全部 **1,194 個不同的 `exec dbo.*`** 呼叫，逐一標記：
       - 對應到哪個 SP
       - 位置綁定的欄位順序（從 `FETCH_DATA` 讀）
       - 使用它的 C++ 函式
