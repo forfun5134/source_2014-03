@@ -874,52 +874,158 @@ ID, ENUM, TYPE, STRING
 2,  STR_ID_2, CODE, BookTable 열기 실패
 ```
 
+> 📐 **實測（輪次 45）**：**2,613 資料列 + 1 表頭**；
+> `ID` **0…2612 連續、無缺號**（缺號集合為空）；`ENUM` 欄全部形如 `STR_ID_<ID>`。
+
+### 8.1.1 ⚠️ `TYPE` 有 4 種取值，不是只有 `CODE`
+
+舊文只示範了 `CODE`，容易讓人以為這一欄是常數。**實測全 2,613 列的 `TYPE` 分布**：
+
+| `TYPE` | 列數 |
+|---|---|
+| `CODE` | **1,027** |
+| `DIALOG` | **910** |
+| `NPC` | **619** |
+| `UI_NPC` | **57** |
+| **合計** | **2,613** |
+
+⇒ **`TYPE` 是分類標籤，佔比最大的是 `CODE` 但也只有 39%。**
+`DIALOG`（910）與 `NPC`（619）合計已超過一半。
+
+> ✅ **已追查完畢（輪次 45）：`TYPE` 對執行期完全沒有影響。**
+>
+> `CKTDXStringTable::LoadStringTable`（`KTDXStringTable.cpp:192-297`）
+> 讀的是 **`.ess` 二進位檔**，而 `.ess` 每行只有 `[index]\t[string]` **兩個欄位**
+> —— `TYPE` 只存在於 **Excel 編輯端**，**從來沒有進到 `.ess`**。
+>
+> 載入器的完整行為（逐字）：
+> 1. `fseek(fp, 2, SEEK_CUR)` —— **無條件跳 2 bytes**（假設 UTF-16LE BOM，**不檢查內容**）
+> 2. `fgetws` 讀一行（上限 **2,048** wchar）
+> 3. 切掉 `\r\n`
+> 4. **XOR `short iKey = 16`**（逐字元）
+> 5. 找 `\t`：前面是 index，後面是內容
+> 6. **`ASSERT(iIndexRead == iIndex)`** —— 硬性要求索引從 0 連續遞增
+> 7. `REPLACE_PART_OF_STRING(wstrContent, L"\\n", L"\r\n")`
+> 8. `push_back` + `iIndex++`
+>
+> ⇒ 四點重寫時必須照做：
+> * **跳 2 bytes 不驗 BOM** —— 遇到無 BOM 或 UTF-8 檔會直接讀錯（**不會報錯，只會靜默亂碼**）
+> * **XOR 金鑰是 16，且是 `short`**（不是 byte）
+> * **只支援 UTF-16LE** —— 舊文說「HK 用 UTF-8」那是**資產層的推測**，
+>   **本 repo 的載入器根本沒有 UTF-8 分支**（見 §8.2 的 C 級標記）
+> * **索引必須從 0 連續** —— 否則 `ASSERT` 失敗且**該行內容被丟棄**（`iIndex` 仍會 `++`）
+
 ### 8.2 執行期 `.ess`
 
-**實測兩份檔案，格式不同（重要修正）**：
+**兩份檔案的格式不同（重要）**：
 
-| 檔案 | 編碼 | 條目 | 實測 |
-|---|---|---|---|
-| `X2Viewer/General.ess`（原始碼內，韓文） | **UTF-16LE + BOM `FF FE`** | **4,774** | 解密後 `0\t엘소드`、`1\tElsword` |
-| `data/general.ess`（HK 資產，繁中，1,780,416 B） | **UTF-8 + BOM `EF BB BF`** | **30,585** | 解密後 `0\t艾爾之光`、`2\t開啟BookTable失敗` |
+| 檔案 | 在 repo？ | 編碼 | 條目 | 實測 |
+|---|---|---|---|---|
+| `X2Viewer/General.ess`（韓文） | ✅ **在**（300,904 B） | **UTF-16LE + BOM `FF FE`** | **4,774** | ✅ 逐條驗證：索引 `0`…`4773`，`0\t엘소드`、`1\tElsword`、`2\tBookTable 열기 실패` |
+| `data/general.ess`（HK 資產，繁中） | ❌ **不在**（`find -iname '*.ess'` 全 repo 只有 1 個檔） | UTF-8 + BOM `EF BB BF` | 30,585 | ⚠️ **本 repo 無法複驗**（見下） |
 
-⇒ **`.ess` 的編碼隨地區而異**：KR 用 UTF-16LE，HK/TW 用 UTF-8。
-讀取器必須**偵測 BOM 或啟發式判定**：
+> 🚨 **證據等級分離（輪次 45 更正）**
+>
+> `find . -iname "*.ess"` 的實測結果是**只有一個**：
+> `./X2Viewer/General.ess`。專案根目錄下**沒有 `data/` 目錄**。
+>
+> ⇒ `data/general.ess`（1,780,416 B、30,585 條）是**外部 HK 資產**，
+> 這個數字**在本 repo 內無法重跑驗證** ⇒ 依 `11_audit.md` 的等級定義應標 **C 級**。
+> 舊文把它與 repo 內的檔案並列在同一張表，**看起來像兩份都能驗**，這是誤導。
+>
+> 下方「30,585 與 `STR_ID_*` 的 30,536 幾乎對齊（差 49）」的推論
+> **建立在無法複驗的數字上** ⇒ 僅供參考，不可當作「新字串尚未進 header」的結論。
+
+**可複驗的部分（`X2Viewer/General.ess`）**：
+
+* 檔案大小 **300,904 B**，前 2 bytes `FF FE` ⇒ UTF-16LE + BOM ✅
+* 解碼後 **4,774 行**，**每個索引都等於行號**（`0..4773`，**不連續點 0 個**）✅
+* **875 行**含字面 `\n`（反斜線 + n，共 2 字元），**0 行**含真實換行 ✅
+  ⇒ 「`\n` 轉 CRLF」的規則有實際資料支撐（不是推測）
+
+⇒ **`.ess` 的編碼「據稱」隨地區而異**：KR 用 UTF-16LE，HK/TW 用 UTF-8。
+
+> ⚠️ **重要區分（輪次 45）**：這是**資產事實**（不同地區的檔案編碼不同），
+> **不是載入器事實**。原始碼的 `LoadStringTable` **只有 UTF-16LE 一條路徑**
+> （無條件 `fseek(fp, 2, SEEK_CUR)` 跳 BOM，沒有編碼偵測）。
+> ⇒ 「HK 版是 UTF-8」這件事**無法用本 repo 的程式碼佐證**（該檔也不在 repo），
+> 只能是 B 級推測。**新的讀取器若要支援它，是「新增能力」而非「還原行為」。**
+
+**忠實對照原始碼的實作**（照 `KTDXStringTable.cpp:192-297` 的實際步驟）：
 
 ```ts
-function decodeEss(bytes: Uint8Array): string[] {
-  let text: string;
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
-    text = new TextDecoder('utf-16le').decode(bytes.subarray(2));   // KR
-  } else if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    text = new TextDecoder('utf-8').decode(bytes.subarray(3));      // HK/TW
-  } else {
-    text = new TextDecoder('utf-8').decode(bytes);                  // 無 BOM
+// 忠實還原 CKTDXStringTable::LoadStringTable 的行為
+function loadEss(bytes: Uint8Array): string[] {
+  // 1) 無條件跳 2 bytes（原始碼不驗 BOM 內容）
+  const body = bytes.subarray(2);
+  // 2) UTF-16LE 解碼（原始碼只有這一條路徑）
+  let text = new TextDecoder('utf-16le').decode(body);
+
+  const out: string[] = [];
+  let expect = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    if (raw.length === 0) continue;
+    // 3) 逐字元 XOR 0x10（含 index 數字與 tab 分隔符）
+    const line = [...raw].map(c => String.fromCharCode(c.charCodeAt(0) ^ 0x10)).join('');
+    // 4) 切 index / 內容
+    const tab = line.indexOf('\t');
+    const idx = parseInt(tab === -1 ? line : line.slice(0, tab), 10);
+    // 5) 索引必須等於預期值，否則該行內容被丟棄（iIndex 仍 ++）
+    const content = idx === expect && tab !== -1 ? line.slice(tab + 1) : '';
+    // 6) 把字面的反斜線加 n（兩個字元）換成 CRLF
+    out.push(content.replace(/\\n/g, '\r\n'));
+    expect++;
   }
-  return text.split(/\r?\n/)
-    .map(line => [...line].map(c => String.fromCharCode(c.charCodeAt(0) ^ 0x10)).join(''))
-    .map(decoded => decoded.slice(decoded.indexOf('\t') + 1))
-    .map(s => s.replace(/\\n/g, '\r\n'))
-    .filter((_, i) => true);
+  return out;
 }
 ```
 
+> 🚨 **舊版 TS 片段的三個問題（輪次 45 修正）**
+> 1. 它有 **UTF-8 分支** —— 原始碼**沒有**。這會讓「照文件實作」與「照原始碼實作」
+>    在遇到非 UTF-16LE 檔時行為不同。
+> 2. `.filter((_, i) => true)` 是 **no-op**，等同沒寫（大概是除錯殘留）。
+> 3. **沒有實作 `ASSERT(iIndexRead == iIndex)`** 的後果 ——
+>    原始碼在索引不符時**丟棄該行內容但仍把 `iIndex` 加一**，
+>    所以「索引錯位」不會移位，只會**留下空字串**。這個行為必須還原。
+
 - **每個字元 XOR `0x10`**（含 index 數字與 `\t`），所以必須**先整行 XOR 再解析**。
-- 實測 `X2Viewer/General.ess` 的 4,774 條索引 **0 個不連續**（`index == 行號`）。
-- HK 版 30,585 條與 `StringID_def1..13.h` 的 **30,536 個 `STR_ID_*`** 幾乎對齊
-  （差異 49 條應為新版新增字串，尚未進 header）。
-- `\n`（反斜線 + n 兩個字元）轉成 CRLF。
+- 實測 `X2Viewer/General.ess` 的 4,774 條索引 **0 個不連續**（`index == 行號`），
+  所以上面第 5 步的「丟棄」分支**在現有資料上從未觸發**。
+- ⚠️ **`ID 27` 的內容是合法空字串**（原始行是 `27` + tab，後面沒東西）。
+  用上面片段跑完 4,774 條，**空字串只有這 1 個** —— 它是**真資料**，
+  不是索引錯位造成的丟棄。**重寫時的驗收條件應該是「空字串恰好 1 個且位於 ID 27」**，
+  不是「0 個空字串」。
+- ~~HK 版 30,585 條與 `StringID_def1..13.h` 的 30,536 個 `STR_ID_*` 幾乎對齊
+  （差異 49 條應為新版新增字串，尚未進 header）~~
+  ⇒ **此推論已作廢**（HK 檔不在 repo，數字無法複驗；見上方 C 級標記）。
+- `\n`（反斜線 + n 兩個字元）轉成 CRLF —— 實測 **875 行**含此序列。
 
 ### 8.3 `STR_ID_*` 常數
 
 `KTDXLIB/StringID_def{1..13}.h`，共 **30,536 個不同的** `STR_ID_*` 名稱，分布：
 
-| 檔案 | `_ENUM` 定義行 |
+| 檔案 | `_ENUM` 定義行（實測） |
 |---|---|
-| `StringID_def1.h` ～ `def12.h` | 各 2,501 |
-| `StringID_def13.h` | 536 |
-| 出現次數合計 | 30,548（含跨檔重複的 12 個接續錨點） |
-| **不同的名稱** | **30,536**（`STR_ID_EMPTY` + `STR_ID_0` … `STR_ID_30534`，無缺號） |
+| `StringID_def1.h` | **2,501** |
+| `StringID_def2.h` ～ `def12.h` （共 11 檔） | **各 2,500** |
+| `StringID_def13.h` | **535** |
+| **出現次數合計** | **30,536** |
+| **相異名稱** | **30,536**（**跨檔重複 0 個**） |
+
+> ⚠️ **更正（輪次 45）**：舊表寫「def1–def12 各 2,501、def13 536、出現次數合計 30,548
+> （含跨檔重複的 12 個接續錨點）」—— **三個數字都錯**。
+> 實測：`2,501 + 11×2,500 + 535 = 30,536`，且 **`grep | sort | uniq -d` 結果為空**
+> ⇒ **沒有任何跨檔重複的「接續錨點」**。舊文的 30,548 是多了 12 的推定值，不可用。
+
+**30,536 的精確組成**（兩種獨立工具：Python regex 與 `grep -c`，結果一致）：
+
+| 類別 | 數量 |
+|---|---|
+| `STR_ID_0` … `STR_ID_30534`（**連續、無缺號**） | **30,535** |
+| `STR_ID_EMPTY` | **1** |
+| **合計** | **30,536** |
+
+> 📐 驗算：`30,535 + 1 = 30,536` ✅；`30534 + 1 = 30,535` 個連續編號 ✅（缺號集合為空）。
 
 ⇒ 新架構應產生一份 `stringIds.ts`：
 
@@ -932,23 +1038,90 @@ export const STR_ID = {
 } as const;
 ```
 
-### 8.4 `GetReplacedString` 的格式符（`KTDXStringLoader.cpp`）
+### 8.4 `GetReplacedString` 的格式符（`KTDXStringTable.cpp`）
 
 字串中的佔位符是 **`@1`、`@2`、`@3`…**（不是 printf 的 `%s`）：
 
 ```cpp
-GetReplacedString( 1672, "s", "劍" );          // 1672 = "角色獲得 @1"
-GetReplacedString( 1641, "ii", 1, 1 );          // 1641 = "@1個 @2個物品"
+GetReplacedString( 5,   "s", L"劍" );      // 5   = "@1를 찾지 못했습니다."（找不到 @1）
+GetReplacedString( 54,  "ii", 3, 10 );     // 54  = "도배 방지 시스템 작동 : @1회 (@2초)"
 ```
 
-| 格式字元 | 意義 | 對應 |
+> 🚨 **舊文的兩條範例是過期資料（輪次 45 實測推翻）**
+>
+> 舊文寫 `GetReplacedString(1672,"s","劍")` → `1672 = "角色獲得 @1"`，
+> 以及 `GetReplacedString(1641,"ii",1,1)` → `1641 = "@1個 @2個物品"`。
+> 這兩個**取自 `KTDXStringLoader.cpp:32-39` 的註解**，而該註解是**舊版字串表的殘留**：
+>
+> | ID | 註解聲稱 | **現行 `X2Viewer/General.ess` 實測** |
+> |---|---|---|
+> | `1672` | `캐릭터 @1 획득에 실패하였습니다` | **`크르르륵!!`**（音效台詞，無 `@1`） |
+> | `1641` | `@1차직업 @2단필살기` | **`크하하하핫핫핫!!`**（音效台詞，無 `@n`） |
+> | `1700` | `라스` | **`받아라 애송이!!`** |
+>
+> ⇒ **註解的 ID 對不上現在的資料。** 拿它當測試案例會得到「沒有 `@1` 可替換」的空結果。
+>
+> **可用的真實樣本**（`General.ess` 全 4,774 條中，`@1` 出現於 **362** 條、`@2` 於 **111** 條）：
+>
+> | ID | 字串 |
+> |---|---|
+> | 5 | `@1를 찾지 못했습니다.` |
+> | 20 | `이미 동일한 아이템(@1)을 보유하고 있습니다. 구매 하시겠습니까?` |
+> | 54 | `도배 방지 시스템 작동 : @1회 (@2초)` |
+> | 70 | `@1님으로 부터 친구 추가 요청이 들어왔습니다.\n메시지 : @2` |
+
+> 🚨 **有兩份同名實作，只有一份是活的（輪次 45 新發現）**
+>
+> | 檔案 | 類別 | 格式字元 | 使用處 |
+> |---|---|---|---|
+> | `KTDXLIB/KTDXStringTable.cpp:26` | `CKTDXStringTable` | **15 個**（9 實作 + 6 空） | ✅ **活**（`KTDXStringTable.h:126` 的 `GET_REPLACED_STRING` 巨集走這裡） |
+> | `KTDXLIB/KTDXStringLoader.cpp:42` | `CKTDXStringLoader` | **只有 6 個**（`i/I/s/S/l/L`） | ❌ **全 repo 0 個使用處** |
+>
+> ⇒ 舊文本節標題寫 `KTDXStringLoader.cpp`、表格只列 6 個 —— **抄的是死類別**。
+> 目前生效的是 `CKTDXStringTable`（15 個 `case`，其中 6 個是空實作）。
+>
+> **這正是 §8.4 最容易誤導的地方**：兩份實作的註解範例幾乎一樣
+> （都用 `1672`/`1641` 當例子），差別只在 `switch` 的分支數。
+> 若照死類別實作，`h`/`f`/`e` 會變成不認識而落入 `default`（原檔沒有 `default`，
+> 等於**不替換、`@n` 原樣留下**）⇒ 輸出會多出字面的 `@1`。
+
+**完整格式字元表（實測 `CKTDXStringTable::GetReplacedString`：15 個 `case` 標籤 = 9 個實作 + 6 個空實作）**：
+
+| 字元 | `va_arg` 型別 | 行為 |
 |---|---|---|
-| `i` | int → 十進位 | `@1` = 123 |
-| `I` | string-ID → 巢狀查表 | `@1` = `GetString(1700)` |
-| `s` / `S` | `char*` / `wchar_t*` | `@1` = "劍" |
-| `l` / `L` | `std::string` | `@1` = ... |
+| `i` | `int` | 十進位 |
+| `h` | `int` | 十進位，**正數加 `+`** |
+| `f` | `double` | `%.2f` 後 `_wtof` 回讀 ⇒ **尾端 0 自動去掉**（`1.50` → `1.5`） |
+| `e` | `double` | 同 `f`，且**正數加 `+`** |
+| `I` | `int` | **巢狀查表**：`GetGeneralString(iParam)` |
+| `s` | `char*` | `KncUtil::toWideString` |
+| `S` | `wchar_t*` | 直接串接 |
+| `l` | `std::string` | `KncUtil::toWideString` |
+| `L` | `std::wstring` | 直接串接 |
+| `m` / `M` | **不取參數** | ⚠️ **空實作，什麼都不輸出** |
+| `o` / `O` | **不取參數** | ⚠️ **空實作，什麼都不輸出** |
+| `n` / `N` | **不取參數** | ⚠️ **空實作，什麼都不輸出** |
+
+> ⚠️ **更正（輪次 45）**：舊表只列了 `i`/`I`/`s`/`S`/`l`/`L` 六個，**漏了 `h`、`f`、`e`
+> 三個真正會轉數值的字元**，也沒提 `m/M`、`o/O`、`n/N` 這 **6 個空實作**。
+>
+> **空實作的後果**：`m/M`（「영어권 국가의 달력 표현」＝英語圈的日曆格式）、
+> `o/O`、`n/N`（序數）在程式碼裡是 `case ...: { } break;` ——
+> **`@n` 會被替換成空字串，直接消失**。這是給英語圈在地化留的**未完成接口**。
+> 重寫時若「照語意」把它們實作成日期／序數，**輸出會與原版不同**。
+
+**替換語法（逐字）**：不是 `printf` 的 `%s`，而是 `@1`、`@2`… 由迴圈索引產生：
+
+```cpp
+std::wstringstream wstmReplaceSymbol;
+wstmReplaceSymbol << L"@" << ( i + 1 );   // 第 i 個型別字元 → @(i+1)
+```
+
+⇒ `szParamTypeList` 是**型別字串**，長度決定有幾個 `@n`，第 n 個字元對應第 n 個 `@n`。
+**替換是全域字串取代**（`while find(...) != npos`），所以**同一個 `@1` 出現多次會全部被換掉**。
 
 **新架構**：`formatString(id, args)` 支援同樣的 `@n` 語法，並保留 `I` 的巢狀展開。
+**必須同時支援 `h`/`f`/`e` 的符號與小數截斷規則，且 `m/M/o/O/n/N` 必須輸出空字串。**
 
 ---
 
