@@ -844,3 +844,9 @@ test('data042.kom header', async () => {
 | 客戶端 Lua | **913**（`L"...lua"` 寬字串去重；repo 內 719 個與此無關） | `06_gameplay_client.md` §8 |
 | `.fx` 著色器 | 3 個 / 1,647 行 | `06_gameplay_client.md` |
 | `technique` 數 | 19（程式碼 `RT_END`）；倉庫 `.fx` 僅 14 | `06_gameplay_client.md` |
+| EventID 槽位 | **3,381**（preprocessor 展開，與國別旗標無關） | `03_packets.md` §1.2.2 |
+| 幽靈包（有 EventID 無 struct） | **246** | `03_packets.md` §8.1 |
+| 真實封包 struct | **1,856** | `03_packets.md` §8.4 |
+| 封包 `typedef` 別名訊息 | **415**（`KPacketOK` 佔 142） | `03_packets.md` §8.2 |
+| `SERIALIZE_DEFINE_PUT` 實作 | **2,385** 支 | `03_packets.md` §8.4.3 |
+| 同檔兩份 `DECL_PACKET`（`#ifdef` 分歧） | **17** 組 | `03_packets.md` §8.4.4 |

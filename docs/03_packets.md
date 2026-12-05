@@ -28,25 +28,66 @@ enum ENUM_SERVER_EVENT_ID {
 > ⚠️ 檔名大小寫：磁碟上是 `EventID_Client_Global.h`（大寫 G），原始碼 include 寫的是 `EventID_Client_global.h`。
 > Windows 不區分大小寫所以能編譯；Linux/CI 必須做大小寫不敏感對映。
 
-### 1.2 數值（依宣告順序模擬展開，TWHK/Global 全開）
+### 1.2 數值（**以 preprocessor 實際展開**，非人工計數）
+
+> 本節數字是以「`ServerDefine.h` 真正展開 + 遞迴走訪 `#include`」得到的，
+> 而不是數 `_ENUM(` 出現次數。兩者差 164，原因見 §1.2.1。
+
+#### 1.2.1 為什麼「數 `_ENUM(` 行數」會算錯
+
+`EventID_*.h` 的條件編譯**全部都是 `//#ifdef`（被註解掉的）**，
+只有最外層 `#ifdef __NEVER_DEFINED_MACRO__` 是真的在用。
+用簡易 preprocessor（`ServerDefine.h` 完整展開 + 走訪 `#include`）實測：
+
+| 檔案 | `_ENUM` 生效 | `//_ENUM` 註解掉 | 被 `#ifdef` 關掉 |
+|---|---|---|---|
+| `EventID_System.h` | 21 | 0 | **0** |
+| `EventID_Client.h` | 1,153 | 68 | **0** |
+| `OnlyGlobal/EventID_Client_Global.h` | 149 | 2 | **0** |
+| `EventID_Server.h` | 1,735 | 89 | **0** |
+| `OnlyGlobal/EventID_Server_Global.h` | 326 | 5 | **0** |
+| **合計** | **3,384** | **164** | **0** |
+
+⇒ **結論一：ID 表與國別／功能旗標完全無關。**
+以 `SERV_COUNTRY_TW`、`SERV_COUNTRY_JP`、`SERV_COUNTRY_US`、完全不定義
+四種 profile 各自展開，`E_SYSTEM_EVENT_ID_END`、`EVENT_EVENTID_SENTINEL`
+與全部列舉子**完全相同**。
+`SERV_SELECT_UNIT_PACKET_DIVISION`（`ServerDefine.h:3401` 有真的 `#define`）
+在 `EventID_Client.h:45`／`EventID_Server.h:77` 也是 `//#ifdef` ⇒ **不影響 ID**。
+
+⇒ **結論二：`#ifdef` 不是風險，`//` 才是。**
+真正的風險是「有人把 `//#ifdef` 的 `//` 拿掉」或「把某行 `_ENUM` 註解掉」——
+這兩種動作都會**位移之後全部 ID**。所以 `03` 卷 §8.3 的建議要改寫成：
+**以「原始檔逐行雜湊」凍結，而不是以「旗標組合」凍結。**
+
+#### 1.2.2 精確 ID 邊界（TWHK 2014-03 profile 實測）
 
 | 邊界 | 值 | 說明 |
 |---|---|---|
-| `E_HEART_BEAT` | 0 | 心跳 |
-| `E_SYSTEM_EVENT_ID_END` | **20** | 系統事件結束（不含） |
-| `E_CLIENT_EVENT_ID_BEGIN` | 20 | 別名，實際下一個 id 為 21 |
-| `EGS_GOOD_JOB_1_REQ` | 21 | 客戶端第一個真實訊息 |
-| `EGS_CONNECT_REQ` | 26 | |
-| `EGS_GET_SERVER_SET_DATA_REQ` | 52 | |
-| `EGS_END_GAME_REQ` | 199 | |
-| `EGS_CLIENT_EVENT_ID_END` | **1322** | 客戶端事件結束（不含） |
-| `E_SERVER_EVENT_ID_BEGIN` | 1322 | 別名 |
-| `ERM_JOIN_ROOM_REQ` | 1381 | |
-| `DBE_GAME_SELECT_UNIT_REQ` | 1717 | |
-| `EVENT_EVENTID_SENTINEL` | **3383** | 總槽數 3383（有效 id 0..3382） |
+| `E_HEART_BEAT` | 0 | |
+| `E_SYSTEM_EVENT_ID_END` | **20** | 系統真實 ID 0 … 19（20 個） |
+| `E_CLIENT_EVENT_ID_BEGIN` | 20 | 別名（與上同值，不佔新槽） |
+| 客戶端第一行 `EGS_GOOD_JOB_1_REQ` | 21 | |
+| `EGS_CLIENT_EVENT_ID_END` | **1,322** | 客戶端真實 ID 21 … 1,321（**1,301 個**） |
+| `E_SERVER_EVENT_ID_BEGIN` | 1,322 | 別名 |
+| 伺服器第一行 `DBE_SERVER_ON_REQ` | 1,323 | |
+| `EVENT_EVENTID_SENTINEL` | **3,383** | 伺服器真實 ID 1,323 … 3,382（**2,060 個**） |
 
-**總量**：系統 21 + 客戶端 1302 + 伺服器 2061 = **3384 個列舉子**，
-其中 3 個是 `_BEGIN/_END` 邊界別名 + 1 個 sentinel，**實際訊息 ID 為 3383 個槽位**。
+**真實訊息 ID 合計 = 20 + 1,301 + 2,060 = 3,381；最高哨兵值 3,383。**
+
+**抽查驗證值**（可用來驗證任何重新展開是否正確）：
+
+| EventID | 值 |
+|---|---|
+| `EGS_NEW_USER_JOIN_REQ` | 28 |
+| `EGS_SELECT_UNIT_ACK` | 41 |
+| `EGS_END_GAME_REQ` | 199 |
+| `ERM_JOIN_ROOM_REQ` | 1,381 |
+| `DBE_GAME_SELECT_UNIT_REQ` | 1,717 |
+| `EVENT_EVENTID_SENTINEL` | 3,383 |
+
+⇒ **`EventID` 用 `unsigned short` 綽綽有餘（上限 65,535）。**
+migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續位移差」近似。
 
 ### 1.3 依前綴分組（實測）
 
@@ -82,8 +123,10 @@ enum ENUM_SERVER_EVENT_ID {
 | `ESR_` | 7 | 統計回報 |
 | `EAS_` / `EJSON_` | 6 / 6 | AsiaSoft OTP / JSON 中介 |
 | `ENAUN_` | 5 | Naver 頻道 |
-| 其他 | 少數 | `DMP_`、`NAVER_`、`DLG_`、`EMAIL_`、`EVENT_`、`DCHATLOG_` |
-| `E*`（單字母，15 個） | 15 | 系統層（`E_HEART_BEAT` 等，含 `_System` 混入） |
+| `EGS_` | 4 | 伺服器端少數殘留的 `EGS_`（非客戶端通道） |
+| `DMP_` / `NAVER_` / `DLG_` | 2 / 2 / 1 | 除錯轉儲 / Naver 頻道 / 下載 |
+| `E_`（單底線 15 個） | 15 | **伺服器端**系統通知：`E_KICK_USER_NOT`、`E_STATISTICS_INFO_NOT`、`E_HENIR_RANKING_LOG_NOT`、`E_LOCAL_LOG_*`（9 個）、`E_DISCONNECT_SERVER_REPORT_NOT`、`E_LOCAL_LOG_UNDEFINED_QUEST_TEMPLET_NOT` |
+| `EMAIL_` / `DCHATLOG_` / `EVENT_` | 各 1 | 信件 / 聊天紀錄 / 活動 |
 
 ### 1.4 命名慣例
 
@@ -697,17 +740,32 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 
 ## 6. 封包數量與實作規模（重寫工作量估算）
 
-| 項目 | 舊系統 | 新系統（schema 宣告） |
-|---|---|---|
-| 客戶端 → 伺服器訊息 | 1302 | 1302 個 schema 定義 |
-| 伺服器內部訊息 | 2061 | 2061 個 schema 定義 |
-| `DECL_DATA` 結構 | 243 + 10 + 33 = **286** | 286 個共用 schema |
-| `SERIALIZE_DEFINE_PUT` 實作 | 320 + 785 + 919 = **2024** | 由 schema 自動產生 |
-| Stored procedure 呼叫點 | 1194 | 對應 repository 方法 |
-| 錯誤碼 | 1406（TW） | 1406 + 6 語系字串 |
+**（本節數字全部以 §8.4 的全 repo 交叉比對為準，不再用單檔估算。）**
 
-**樂觀估計**：schema 化後，2024 個手寫序列化函式變成**零手寫**（由 `struct()` 產生），
-是整個重寫最大的效率來源。真正需要人工處理的是 3383 個訊息語意（多數是樣板）。
+| 項目 | 舊系統 | 新系統 |
+|---|---|---|
+| EventID 槽位 | **3,381**（+2 別名 +1 哨兵） | 3,381 個常數，須凍結 |
+| 其中「幽靈包」（有 ID 無 struct） | **246** | 保留空槽 + 標記「已知無效」 |
+| 真實封包 struct | **1,856**（含 17 組 `#ifdef` 分歧要人工判定） | 1,856 個 schema |
+| `typedef` 別名訊息 | **415**（指向 191 種型別，`KPacketOK` 佔 142） | 共用 schema + 別名表 |
+| `DECL_DATA` 純巢狀結構 | **286** | 共用 schema |
+| `SERIALIZE_DEFINE_PUT` 實作 | **2,385** 支（≈ 4,770 個 Put/Get 函式） | 由 schema 自動產生 |
+| Stored procedure 呼叫點 | 1,194 | 對應 repository 方法 |
+| 錯誤碼 | 1,406（TW） | 1,406 + 6 語系字串 |
+
+**樂觀估計**：schema 化後，2,385 支手寫序列化函式變成**零手寫**，
+是整個重寫最大的效率來源。
+
+**但「自動產生」有個陷阱**：那 17 組「同檔兩份 `DECL_PACKET`」與 246 個幽靈包
+**必須先人工判定**，否則產生器會挑錯那一份。建議的自動化流程：
+
+1. 用真正的 preprocessor（clang `-E` 或本卷附的模擬器）展開 `ServerDefine.h`
+2. 展開三個 `EventID_*.h` → 得到 3,381 筆 `(name, id, 來源行號)`
+3. 展開六個 `*Packet*.h` → 得到 `(struct, 欄位, 來源行號, guard 狀態)`
+4. 對撞 `.cpp` 的 `SERIALIZE_DEFINE_PUT` → 驗證「每支 `PutInto` 都吃的到對的 struct」
+5. **人工複核**：17 組分歧 + 246 個幽靈 + 415 個 `typedef`
+
+⇒ **第 2 步與第 3 步務必輸出「來源行號」**，這樣 upstream 改一行就能 diff 出位移。
 
 ---
 
@@ -726,31 +784,241 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 
 ---
 
-## 8. 訊息設計的三個「雷區」（重寫必看）
+## 8. 訊息設計的四個「雷區」（重寫必看）
 
-### 8.1 `#ifdef` 造成的「同一 ID 多種佈局」
+> **本節的每個數字都是用 preprocessor 展開 + 全 repo 交叉比對得到的**，
+> 不是人工數 `grep`。重寫團隊可以直接信任。
 
-同一個 `EGS_SELECT_UNIT_ACK`，在 `SERV_SELECT_UNIT_PACKET_DIVISION` 開/關時，
-解序列化的目標型別不同（`KDBE_SELECT_UNIT_ACK` vs `KEGS_SELECT_UNIT_ACK`）。
-**新實作必須在 `ProtoProfile` 中明確記錄每個旗標，並為每個 profile 產生一份 schema。**
+### 8.1 ⚠️ 同一 EventID 有**兩份 `DECL_PACKET`**（`#ifdef` 佈局分歧）
 
-### 8.2 `typedef` 造成的「隱形結構」
+`EGS_SELECT_UNIT_ACK` 在 `CommonPacket.h` **被宣告兩次**：
 
 ```cpp
-typedef KPacketOK KEGS_CHECK_CHANNEL_CHANGE_ACK;
-typedef UidType  KEGS_PARTY_CHANGE_HOST_REQ;
-typedef u_short  KEGS_EXIST_FIRST_SELECT_UNIT_REWARD_NOT;
+// CommonPacket.h:8456 —— SERV_SELECT_UNIT_PACKET_DIVISION 開啟
+DECL_PACKET( EGS_SELECT_UNIT_ACK ) { int m_iOK; };
+
+// CommonPacket.h:8466 —— #else（關閉）
+DECL_PACKET( EGS_SELECT_UNIT_ACK )
+{
+    int                 m_iOK;
+    KUnitInfo           m_kUnitInfo;
+    std::wstring        m_wstrUnitCreateDate;   // #ifdef SERV_CHAR_LOG
+    int                 m_iRealDataED;          // #ifdef SERV_LOGOUT_ED_CHECK
+    …（十餘個 #ifdef 欄位）…
+};
 ```
 
-這些 `typedef` 定義在 `ClientPacket.h` 中（共數十個），
-若用 regex 找 `DECL_PACKET` 會漏掉它們。**必須額外掃描 `typedef` 行**。
+但 **`ServerDefine.h:3401` 有真正的 `#define SERV_SELECT_UNIT_PACKET_DIVISION`**，
+所以實際編進去的永遠是**第一個（`int m_iOK` 單欄位）**版本，
+第二份（含 `KUnitInfo` 的肥版本）**永遠是死碼**。
 
-### 8.3 註解掉的訊息仍在 EventID 中佔位
+**這不只是這一個包。** 用 preprocessor 掃描 6 個封包標頭，
+`DECL_PACKET` 共出現 **2,102** 次，其中：
 
-`EventID_*.h` 中大量 `//#ifdef` 包住的 `_ENUM(...)` 行是**註解**，
-但同一行被 enable 後就會佔一個 slot。因為 ID 是**位置相關**的，
-任何新增/刪除/註解切換都會**位移之後所有 ID**。
+| 分類 | 數量 | 說明 |
+|---|---|---|
+| 在有 `#define` 的條件下會編進去 | **1,856** | 真正存在的結構 |
+| **幽靈（guard 巨集全 repo 從未 `#define`，且未 `//#define`）** | **246** | **struct 永遠不存在** |
 
-> **這是 legacy 相容層最大的風險**：只要有 1 個 `#ifdef` 與原版不同，後面所有訊息 ID 全部錯位。
-> 因此 TWHK_2014_03 的 `ProtoProfile` **必須以「編譯當時的實際旗標組合」凍結**，
-> 並以「模擬展開後的 ID 表」作為唯一真相（建議產出一份 `eventid.ts` 常數檔並納入版本控制）。
+幽靈包的成因幾乎都是「`//#define XXX` 被留在 `ServerDefine*.h` 裡」——
+但 guard 是**活的 `#ifdef`**，所以 struct 消失，而 `EventID` 那一行**也是 `//#ifdef` ⇒ ID 還在**。
+⇒ **出現「有 EventID、沒有 struct」的包。** 前 10 名：
+
+| 幽靈 guard 巨集 | 幽靈包數 |
+|---|---|
+| `SERV_GUILD_FIND_AD` | 35 |
+| `SERV_NEXON_COUPON_SYSTEM` | 20 |
+| `SERV_COUNTRY_PH` | 18 |
+| `SERV_RECRUIT_EVENT_BASE` | 12 |
+| `SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB` | 9 |
+| `SERV_EVENT_COBO_DUNGEON_AND_FIELD` | 9 |
+| `SERV_COUNTRY_TH` / `_US` / `_BR` | 8 / 8 / 8 |
+| `SERV_COUPON_EVENT` | 7 |
+
+完整清單（10 個從未定義 + 75 個只以 `//#define` 存在）：
+
+| 類別 | 巨集 |
+|---|---|
+| **全 repo 從未定義**（10） | `ADD_RENA_SYSTEM`、`EFFECT_TOOL`、`SERV_COUNTRY_IN`、`SERV_DUNGEON_ROOM_USER_CHECK`、`SERV_EVENT_CHUNG_GIVE_ITEM`、`SERV_EVENT_PET_INVENTORY`、`SERV_EVENT_QUEST_CHUNG_PVP_KILL`、`SERV_EVENT_VC`、`SERV_INTEGRATE_THE_CHANNEL_INFO`、`SERV_SOUTH_AMERICA` |
+| **只有 `//#define`**（75） | `SERV_GUILD_FIND_AD`、`SERV_NEXON_COUPON_SYSTEM`、`SERV_COUNTRY_PH/TH/US/BR/CN`、`SERV_RECRUIT_EVENT_BASE`、`SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB`、`SERV_EVENT_COBO_DUNGEON_AND_FIELD`、`SERV_COUPON_EVENT`、`SERV_EVENT_BINGO`、`SERV_ITEM_ACTION_BY_DBTIME_SETTING`、`SERV_JUMPING_CHARACTER`… 等 |
+
+⇒ **重寫時的 schema 數量分母是 1,856，不是 2,102，也不是 3,381。**
+⇒ **但 migration 期間仍必須保留那 246 個 EventID 的「空槽」**（否則 ID 位移）。
+
+### 8.2 `typedef` 造成的「隱形結構」—— 415 個
+
+```cpp
+typedef KPacketOK KEGS_CHECK_CHANNEL_CHANGE_ACK;   // 最常見
+typedef UidType  KEGS_PARTY_CHANGE_HOST_REQ;
+typedef u_short  KEGS_EXIST_FIRST_SELECT_UNIT_REWARD_NOT;
+typedef float    KEGS_REMAINING_PLAY_TIME_NOT;     // 注意：payload 就是裸 float
+```
+
+用 regex 找 `DECL_PACKET` 會**完全漏掉**這些訊息。實測 6 個封包標頭共有 **415 個**
+「`typedef` 出 `K` 開頭名稱」的宣告，指向 **191 種**不同型別。分佈：
+
+| 指向的型別 | 數量 | 說明 |
+|---|---|---|
+| **`KPacketOK`** | **142** | 只有一個 `int m_iOK`（或完全沒有欄位）⇒ 大量 ACK 共用 |
+| `UidType`（`int64`） | 13 | 單一 UID 的訊息 |
+| `KGashResponseData` | 10 | TW 的 GASH 金流（`ServerPacket_Global.h`） |
+| `bool` | 9 | |
+| `std::wstring` | 7 | 單一字串 |
+| `int` | 6 | |
+| `KDBE_BINGO_EVENT_INFO_WRITE_REQ` | 5 | |
+| `KQuestAck` | 4 | |
+| `char` | 4 | |
+| `KPacketReason` | 3 | |
+| 其餘 181 種 | 各 1–3 | 大多是「一個包別名成另一個包」 |
+
+⇒ **`KPacketOK` 一個型別就吃掉 142 個訊息（佔客戶端 1,301 個的 10.9%）。**
+新實作可以用「無 body 的 ACK」單一型別還原，但要保留 EventID 對應。
+⇒ **正確的訊息型別總數 ≈ 1,856（`DECL_PACKET`）+ 415（`typedef`）= 2,271 個名稱，
+   但本質上只有 1,856 + 191 ≈ 2,047 種不同佈局。**
+
+### 8.3 註解掉的訊息仍在 EventID 中佔位 —— 但機制和你想的不一樣
+
+原本的猜測是「`#ifdef` 開關會位移 ID」。**實測推翻這個猜測**（見 §1.2.1）：
+
+- `EventID_*.h` 裡 **所有** 功能／國別 `#ifdef` 都是 `//#ifdef`（註解掉的）
+- 所以 **`#ifdef` 從來沒有影響過任何一個 EventID**
+- 唯一會位移 ID 的動作是：**把 `//` 拿掉**，或**把某行 `_ENUM` 加上 `//`**
+
+現況：**164 個 `_ENUM` 已經是 `//` 註解狀態**（`//_ENUM( ... )` 或在 `//#ifdef` 區塊內），
+它們**不佔槽**。這 164 個就是「歷史上被關掉的訊息」清單。
+
+| 檔案 | 被 `//` 關掉的 `_ENUM` |
+|---|---|
+| `EventID_Client.h` | 68 |
+| `OnlyGlobal/EventID_Client_Global.h` | 2 |
+| `EventID_Server.h` | 89 |
+| `OnlyGlobal/EventID_Server_Global.h` | 5 |
+| **合計** | **164** |
+
+⇒ **重寫時的做法**：
+1. **不要**試圖「模擬旗標組合」——沒有意義，因為旗標不影響 ID
+2. 直接把 3,381 個 ID 連同「來源檔:行號」dump 成 `eventid.ts`
+3. 把 164 個被註解掉的列為「保留未使用」，**不要重新啟用**
+4. 每次 upstream 同步時，diff「來源行號」而不是 diff「旗標」
+
+### 8.3.1 `CASE(id)` 巨集讓「ID 對 ID」的驗證變容易，也變危險
+
+```cpp
+// Common/Event.h:140-159
+#define _CASE( id, packet )                       \
+case id:                                          \
+{                                                 \
+    KSerializer ks;                               \
+    ks.BeginReading( &spEvent_->m_kbuff );        \
+    packet kPacket;            /* = K##id */      \
+    if( !ks.Get(kPacket) )                        \
+    {                                             \
+        START_LOG( cerr, L"deserialze failed."    \
+                   L#id L" - " L#packet );        \
+    }                                             \
+    else                                          \
+    {                                             \
+        ON_##id( spEvent_->m_anTrace, kPacket);   \
+        spEvent_->m_kbuff.Reset();                \
+    }                                             \
+}                                                 \
+break
+#define  CASE(id)   _CASE(id, K##id)
+```
+
+三個必須注意的點：
+
+1. **`_CASE` 內是 `switch` 的 `case`**，所以 `CASE(id)` 只能出現在 `switch(eventID)` 裡。
+   EventID 與 struct 名稱**靠 `##` 強制同構** ⇒ 任何 EventID 少了 `K` 同名 struct
+   （= §8.1 那 246 個幽靈包）就**編不過**。
+   ⇒ 這也是為什麼幽靈包一定要連 `CASE()` 一起被 `#ifdef` 掉 —— 二者必須同步。
+2. **反序列化失敗只寫 log，不中斷連線**，而且 `m_kbuff` **不會 `Reset()`**
+   （`Reset()` 只在成功分支）。⇒ 失敗後這個 `KEvent` 的 buffer 仍是滿的。
+3. **`CASE_NOPARAM(id)`** 是不帶 payload 的版本，直接 `ON_##id( trace )`。
+   用它的訊息 = **payload 被完全丟棄**（即使送來有內容也不解析）。
+
+⇒ **重寫時 `CASE` 對應的是「registry lookup + schema bind」，不是 switch。**
+但必須保留「失敗只記 log 不斷線」與「`CASE_NOPARAM` 丟棄 payload」兩個既有語意，
+否則行為会漂移。
+
+### 8.4 規模分母的三層核算（**這是 `03` 卷最重要的數字**）
+
+前面三個小節各給了一個數字，很容易搞混。這裡一次講清楚「哪個數字回答哪個問題」：
+
+| 問題 | 數字 | 來源 |
+|---|---|---|
+| 協定上有幾個訊息 ID？ | **3,381** | §1.2.2（preprocessor 展開） |
+| 有幾個**真實存在的封包 struct**？ | **1,856** | §8.1（扣掉 246 個幽靈） |
+| 有幾個**具名訊息型別**？ | **2,271** | 1,856 + 415 個 `typedef`（§8.2） |
+| 有幾份**序列化實作**要搬？ | **2,385** | 全 repo 的 `SERIALIZE_DEFINE_PUT` |
+| 有幾種**不同佈局**？ | **≈ 2,047** | 1,856 + 191 種 `typedef` 目標 |
+
+#### 8.4.1 `DECL_PACKET` 的展開只有「宣告」
+
+```cpp
+// KNCSDK/Include_2010/Serializer/SerializeMacro.h:11-15
+#define DECL_DATA(name)  struct name;                                \
+                         SERIALIZE_DEFINE_TAG(name, eTAG_USERCLASS);  \
+                         SERIALIZE_DECLARE_PUTGET(name);              \
+                         struct name
+#define DECL_PACKET(id)  DECL_DATA( K##id )
+```
+
+`SERIALIZE_DECLARE_PUTGET` 只是宣告兩個自由函式（`SerDefs.h:74-79`）：
+
+```cpp
+namespace SerializeHelper {
+    bool PutInto(KSerializer& ser, const typ& obj);   // 只有宣告
+    bool GetFrom(KSerializer& ser, typ& obj);         // 只有宣告
+}
+```
+
+**真正的欄位順序寫在 `.cpp` 的 `SERIALIZE_DEFINE_PUT`**，兩者必須成對，
+否則連結期 undefined symbol。**這是「看標頭檔估工作量」會嚴重低估的原因。**
+
+#### 8.4.2 實測落差
+
+| 標頭 | `DECL_PACKET`+`DECL_DATA`（含註解行） | 對應 `.cpp` 的 `SERIALIZE_DEFINE_PUT` |
+|---|---|---|
+| `Common/ClientPacket.h` | 786 | `Common/ClientPacket.cpp` 785 |
+| `Common/CommonPacket.h` | 320 | `Common/CommonPacket.cpp` 320 |
+| `Common/ServerPacket.h` | 920 | `Common/ServerPacket.cpp` 919 |
+| `OnlyGlobal/Packet/ClientPacket_Global.h` | 130 | 127 |
+| `OnlyGlobal/Packet/CommonPacket_Global.h` | 35 | 34 |
+| `OnlyGlobal/Packet/ServerPacket_Global.h` | 279 | 280 |
+
+表面上「−3 / −1 / +1」對不上，原因是**註解行與 `//#ifdef`**。
+
+#### 8.4.3 全 repo 交叉比對結果
+
+把「全 repo 所有 `.h` 的 `DECL_PACKET`/`DECL_DATA`/`typedef`」與
+「全 repo 所有 `.cpp` 的**未註解** `SERIALIZE_DEFINE_PUT`」對撞：
+
+| 結果 | 數量 | 說明 |
+|---|---|---|
+| 活的 `SERIALIZE_DEFINE_PUT` | **2,385** | ← 序列化實作的真實支數 |
+| 宣告名稱（去重） | **2,819** | |
+| **有 `PutInto` 但全 repo 找不到宣告** | **2** | `KEGS_PVP_PARTY_SELECT_MY_MAP_REQ`、`KEGS_PVP_PARTY_SELECT_MODE_REQ` —— 兩者的 `SERIALIZE_DEFINE_PUT` 在 `ClientPacket.cpp:10769/10782` **也被 `//` 註解掉了**，是真的死碼 |
+| **有宣告但沒有 `PutInto`** | **437** | 其中 **404 是 `typedef`**（別名到別的型別，本來就不需要自己的實作 —— 正常）、**28 是 `DECL_PACKET`**、**5 是 `DECL_DATA`** |
+
+⇒ **那 28 個「有 `DECL_PACKET` 但沒有自己的 `PutInto`」是關鍵**：
+它們全都是「`typedef` 到某個 `DECL_PACKET` 名稱」的別名關係（例如
+`KEGS_REGISTRATION_GUILD_FIND_AD_REQ` 被 `typedef` 成 `KEGS_MODIFY_REG_GUILD_FIND_AD_REQ`，
+兩者共用同一份 `PutInto`）。
+
+#### 8.4.4 重複宣告
+
+| 情況 | 數量 |
+|---|---|
+| 同名 `DECL_PACKET` 出現在**不同**標頭檔 | **6** |
+| 同名 `DECL_PACKET` 在**同一**檔案重複（`#ifdef` / `#else` 兩份） | **17** |
+
+**17 組「同檔兩份」就是 §8.1 講的佈局分歧。** 這 17 組是 schema 產生器
+**必須人工標註**的地方，不能自動挑一份就結束。
+
+#### 8.4.5 結論
+
+> **正確的工作量分母是 1,856 個 struct（其中 17 個要檢查 `#ifdef` 分歧），
+> 對應 2,385 支 `PutInto`/`GetFrom` 實作（約 4,770 個函式）。**
+>
+> **但 migration 必須保留 3,381 個 EventID 槽位，並對 246 個幽靈包留下「已知空槽」標記。**

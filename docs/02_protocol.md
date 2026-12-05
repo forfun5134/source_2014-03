@@ -563,9 +563,26 @@ export function encodeRecord(sa: SecurityAssociation, payload: Uint8Array): Uint
 
 ### 12. 訊息描述表（single source of truth）
 
-舊系統的封包結構散在 `CommonPacket.h`（243 個 `DECL_DATA`）、`ClientPacket.h`（10 個 `DECL_DATA`、776 個 `DECL_PACKET`）、
-`ServerPacket.h`（33 個 `DECL_DATA`、887 個 `DECL_PACKET`），
-序列化實作在對應 `.cpp`（`CommonPacket.cpp` 320 對、`ClientPacket.cpp` 785 對、`ServerPacket.cpp` 919 對 `SERIALIZE_DEFINE_PUT/GET`）。
+舊系統的封包結構散在六個標頭：`ClientPacket.h` / `CommonPacket.h` / `ServerPacket.h`
+（含 286 個 `DECL_DATA` 純巢狀結構）與 `OnlyGlobal/Packet/*_Global.h`；
+序列化實作在對應 `.cpp` 的 `SERIALIZE_DEFINE_PUT/GET`。
+
+**規模（全 repo 交叉比對，詳見 `03_packets.md` §8.4）**：
+
+| 項目 | 數量 |
+|---|---|
+| EventID 槽位 | 3,381 |
+| `DECL_PACKET` 行（含 `#ifdef` 兩份） | 2,102 |
+| 其中永遠不會編譯的「幽靈包」 | 246 |
+| **真實封包 struct** | **1,856** |
+| `typedef` 別名訊息 | 415 |
+| `DECL_DATA` 純巢狀結構 | 286 |
+| 活的 `SERIALIZE_DEFINE_PUT` | **2,385** |
+
+> ⚠️ **不要用「標頭檔的 `DECL_PACKET` 行數」估工作量**。
+> `DECL_PACKET(id)` 只產生 `struct K##id` 與兩個**宣告**（`PutInto`/`GetFrom`），
+> 真正的欄位順序寫在 `.cpp` 的另一個 `SERIALIZE_DEFINE_PUT` 裡。
+> 兩者不成對會在連結期爆 undefined symbol。
 
 新系統以**宣告式 schema** 描述，範例：
 

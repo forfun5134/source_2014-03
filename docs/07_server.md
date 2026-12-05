@@ -1026,7 +1026,7 @@ gateway  ──┬──► login      （帳號、公會）
                                  └─ 實作：
                                      · DES 記錄框（解/加密）
                                      · KEvent 序列化（big-endian + zlib）
-                                     · EventID 映射（3383 個槽位）
+                                     · EventID 映射（3,381 個槽位 / 2,102 個 DECL_PACKET / 1,856 個實體）
                                      · 心跳 / 逾時語意
 ```
 
