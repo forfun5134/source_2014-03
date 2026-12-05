@@ -144,6 +144,33 @@ for( int i = 0; i < RT_END; i++ ) {
 }
 ```
 
+> ✅ **輪次 50 驗證 —— 這段的三個數字全部正確，而且比文件寫的更硬**：
+>
+> 1. **19 不是數出來的，是被編譯器強制的**。
+>    `KTDXLIB/KTDGXRenderer.cpp:23-44` 有 `s_akTechniqueNames[]` 表格，
+>    **逐條列出 19 個 `{ RT_*, "NAME" }`**；緊接著 `:46` 是
+>    `BOOST_STATIC_ASSERT( ARRAY_SIZE( s_akTechniqueNames ) == RT_END );`
+>    ⇒ **表格長度與 `RT_END` 不一致就編譯不過**。所以 `RT_END == 19` 是
+>    **編譯期保證**，不是估計值。
+> 2. **`X2Viewer/dat/System/FX/XRenderer.fx` 確實只有 14 個 technique**（`grep -c '^technique'`）。
+> 3. **缺的 5 個正是 `ADD_CARTOON`／`ADD_CARTOON_BLACK_EDGE`／`ADD_CARTOON_COLOR_EDGE`／
+>    `CARTOON_FADE`／`CARTOON_FADE_NONTEX`** —— 與 §3.1.2 的清單完全一致。
+>
+> ⚠️ **但 repo 內有「第二份」`XRenderer.fx`，文件沒提**：
+>
+> | 檔案 | 行數 | technique 數 |
+> |---|---|---|
+> | `X2Viewer/dat/System/FX/XRenderer.fx` | 563 | **14** |
+> | `XFileCompare/Resource/System/FX/XRenderer.fx` | 532 | **12**（少了 `BLACK_EDGE`／`COLOR_EDGE`） |
+>
+> ⇒ **兩份副本都不完整，且彼此不一致**。看到「repo 內 `.fx` 有幾個 technique」
+> 這種說法時，**必須指明是哪一份**。
+>
+> 📐 全 repo 的 `.fx` 共 **11 個 / 3,685 行**（含 `KOGSkinMesh/CustomUI.fx`、
+> `X2/Media/UI/DXUTShared.fx` 等**與渲染器無關**的檔案），
+> 而 `X2Viewer/dat/System/FX/` 那 3 個剛好是 **563 + 138 + 946 = 1,647 行** ✅
+> —— 這是「3 個 / 1,647 行」這個數字的正確範圍。
+
 `RENDER_TYPE`（`KTDGXRenderer.h:8-36`）共 **19** 個值，名稱表在 `KTDGXRenderer.cpp:16-52`：
 
 | # | 列舉 | technique 名稱 | 混合相關 |

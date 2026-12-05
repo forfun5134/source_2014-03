@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 49。
+> 最後更新：輪次 50。
 
 ---
 
@@ -1296,6 +1296,70 @@ QueueingEventToMailManager( EMAIL_SEND_EMAIL_NOT, kPacket );
 | `DropTable3` `max_row` 27,704 ↔ 非空 GroupID 27,703 | 差 1 = 表頭 ✅ 自洽 |
 | `m_vecFailScriptFileList` 全部出現處（4 處） | 只有 push/empty-check/迴圈 ⇒ 無 hard fail ✅ |
 | `OPEN_SCRIPT_FILE` 巨集內容 ↔ `BaseServer.cpp:521` 消費端 | 兩者互相印證「只警告」✅ |
+
+### 3.1p 輪次 50：`10_roadmap` 數字全表交叉對帳
+
+對 `10_roadmap.md` §「關鍵數字」約 130 條逐條重測。
+**方法論重點：本輪沒有任何一條「新錯誤」是工具算錯，全部是我自己的口徑錯**
+—— 這正好是 R40 那條規則的反向案例（「不可預設工具對」不等於「工具一定錯」）。
+
+#### (a) ✅ 完全吻合（工具可重現）
+
+| 項目 | 文件值 | 我的獨立重測 | 判定 |
+|---|---|---|---|
+| `.dsn` 檔數 | 519 | `find -name '*.dsn'` = **519** | ✅ |
+| 含明文 `PWD=` 的 `.dsn` | 519（全部） | `grep -rl 'PWD='` = **519** | ✅ |
+| `.kom` 在 repo 內 | 0 | `find -iname '*.kom'` = **0** | ✅ |
+| SQL Server 表 | 284（216+68） | `*.table.sql` = **284**（DB1 216 / DB2 68） | ✅ |
+| SP | 395 + 132 | `*.proc.sql` = **527**（DB1 395 / DB2 132） | ✅ |
+| SQL 函式 | 21 | `*.function.sql` = **21** | ✅ |
+| `DECL_PACKET` 總數 | 2,090（活 1,688 / 死 402） | `count_packets.py` 逐字重現 | ✅ |
+| `DECL_DATA` 總數 | 313（活 259 / 死 54） | 同上 | ✅ |
+| technique 數 | 19 | `s_akTechniqueNames[]` 19 條 + `BOOST_STATIC_ASSERT(ARRAY_SIZE==RT_END)` | ✅ **編譯期保證** |
+| `Quest` 列數 | 694（+815 子任務） | `QuestTable2.xlsx`：`Quest` 694 / `SubQuest` 815 | ✅ |
+| `.fx` 3 個 / 1,647 行 | 1,647 | `X2Viewer/dat/System/FX/`：563+138+946 = **1,647** | ✅（範圍需指明，見 (c)） |
+
+#### (b) 🔍 我自己算錯的兩次（記錄下來，避免重犯）
+
+**第 1 次：`.fx` 以為文件錯。** 我用 `find -iname '*.fx'` 得 **11 個 / 3,685 行**，
+一度判定「3 個 / 1,647 行」是錯的。實際上文件講的是
+**`X2Viewer/dat/System/FX/` 那 3 個**（563+138+946 = 1,647 精確吻合）。
+⇒ **錯在我沒有限定目錄範圍。** 文件只是沒寫明範圍，數字本身正確。
+
+**第 2 次：`DECL_PACKET` 以為文件錯（2,064 vs 2,090）。** 原因是：
+
+```python
+# 我的寫法：用  匹配任何位置
+len(re.findall(r'\bDECL_PACKET\s*\(', stripped))
+# 工具的寫法：只認「行首」宣告（count_packets.py:60 t.startswith(...)）
+```
+
+⇒ 差異 26 筆是**巨集定義／其他上下文裡的 `DECL_PACKET` 字樣**，
+不是宣告。**工具的口徑正確。**
+
+🔑 **兩次都是「我沒先確認度量定義就下結論」**。
+⇒ 對帳時**必須先讀工具的 `scan()` 實作**，不能只看它印出來的總數。
+
+#### (c) 🚨 唯一需要補述的地方：`.fx` 有**兩份不一致的 `XRenderer.fx`**
+
+| 檔案 | 行數 | technique 數 |
+|---|---|---|
+| `X2Viewer/dat/System/FX/XRenderer.fx` | 563 | **14** |
+| `XFileCompare/Resource/System/FX/XRenderer.fx` | 532 | **12** |
+
+`XFileCompare` 版少了 `BLACK_EDGE`／`COLOR_EDGE` 兩個 technique。
+⇒ 「repo 內 `.fx` 有 14 個 technique」這句話**必須指明是哪一份**。
+（已補進 `09_webgpu_client.md` §3.1.1。）
+
+#### (d) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `count_packets.py` 的 2,090 ↔ 我自己重跑 `strip_comments` + 行首判定 | **2,090** ✅ |
+| `527`（DB1 395 + DB2 132）↔ `find` 實際檔數 527 | ✅ |
+| `284` ↔ DB1 216 + DB2 68 | ✅ |
+| `1,647` ↔ 563+138+946 | ✅ 精確 |
+| 19 ↔ `BOOST_STATIC_ASSERT` | ✅ 編譯期強制 |
 
 ### 3.2 資料庫（`08`）
 
