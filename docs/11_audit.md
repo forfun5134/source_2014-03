@@ -642,6 +642,16 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 ⇒ 已在 `05` §6 開頭加上「版本警告」方塊，明示**重寫時以 `.xlsm` 118 欄為準**。
 這不是數字錯誤，是**引用來源選錯**（舊文沒說它用的是哪一版）⇒ 列為 A 級。
 
+> ✅ **口徑 D 更正（輪次 58）**：`NO_PROFILE` 的 88 一度被我誤判。
+> 用「字面 `L"exec dbo`」口徑得 **90**，多 2；逐筆追查後 **90 − 2 = 88，文件正確**：
+> `GameForgeBilling.cpp:902`（`//` 註解）、`:905`（在 `:904` 的 `/* */` 區塊內，
+> 且前面有 `// 임시` + `return iRet;` ⇒ 執行期不可達）。
+> ⇒ 88 由 **B 級升為 A 級可重現**。
+>
+> 📌 **本輪最重要的一課**：我用粗略計數**兩次**懷疑文件（`NO_ARG` 位置、本節 88），
+> **兩次都是我的工具較差**。依「先懷疑工具」原則這才是常態 ——
+> 文件已被稽核 20+ 輪，我的 grep 每次都是新的。
+
 #### (g) 交叉驗證
 
 | 檢驗 | 結果 |
@@ -1813,6 +1823,128 @@ R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:27
 | `VMI_RUBEN` 9 個數字 ↔ `FieldData.lua:12-31` | 逐字 ✅ |
 | `0x8000` 旗標 ↔ 讀取端 `bCompressed = (*pwSize & 0x8000) != 0`（`:388`） | ✅ |
 
+### 3.1x 輪次 58：`08` 資料庫卷覆核 —— 2 項錯誤 + 1 項降級 + 1 項新發現
+
+#### (a) 🚨 `g_szInvalidMark[]` 最後一個元素是 `♪`（U+266A），不是 `·`（U+00B7）
+
+| 項目 | 文件原文 | 實測 `Odbc.cpp:1167` |
+|---|---|---|
+| 最後元素 | `L"\u00B7"` = `·` | **`L"♪"` = U+266A** |
+| 個數 | 22 | **22** ✅（數量對、內容錯） |
+
+逐行核對：`:1132`–`:1168` 共 27 行含 `L"…"`，**6 行被 `//` 註解**
+（`~`:1142、`@`:1146、`-`:1152、`[`:1158、`]`:1159、`.`:1165），生效 **22** 個。
+
+> ⚠️ 方法論陷阱（本輪親身踩到）：**最後一個元素沒有逗號**
+> （`L"♪"` 後面直接是 `};`），所以 `re.findall(r'L"(.*?)",')` 會**漏掉它**，
+> 讓計數變成 21。正則要寫成 `L"(.*?)"[,\s]` 才不會漏。
+
+**兩個延伸發現**：
+1. **`[` 與 `]` 是被 `//#ifdef SERV_INT_ONLY` 註解掉的**（`:1157-1159`）
+   ——「`//#ifdef` 是註解」同族第 **6** 次（R47/R53/R55/R56/R57）。
+     方括號在 SQL 字串裡本來就常見，移除它有實際風險。
+2. **`♪` 這個元素的存在本身就是設計訊號**：玩家名字若含音符會被換成 `*`。
+   這不是防注入，是**韓文環境的字集假設**。
+
+使用處確認不是死碼：`CnLogDBThread.cpp:232`、`ChannelAccountDBThread.cpp:351,668`。
+
+#### (b) 🚨 「31 個 `*DBThread.cpp`」是錯的 —— 31 是「含 `exec dbo` 的 `.cpp` 檔」
+
+| 口徑 | 檔數 |
+|---|---|
+| 含 `exec dbo.` 的 `.cpp` | **31** |
+| 其中符合 `*DBThread.cpp` | **25** |
+| 其中符合 `*DBThread[0-9]*.cpp`（含 `DBThread2nd`） | **27** |
+
+多出的 6 個：`GSGameDBThread2nd`、`GSLogDBThread2nd`、`DBConnectionManager`、
+`StoredProcedure`、`GSGASHBillingThread`、`GameForgeBilling`。
+
+#### (c) ⚠️ **B 級降級**：文件對「A 比 B 多 15 點」的解釋機制**已被證偽**
+
+文件說差異來自「`exec dbo` 字串法會抓到巨集以外的手寫查詢
+（如 `StoredProcedure.cpp`、`DBConnectionManager.cpp` 的直接 `exec`）」。
+
+**實測反駁**：
+
+| 檔 | `DO_QUERY` 次數 | `SQLExecDirect` |
+|---|---|---|
+| `StoredProcedure.cpp` | **12** | 0 |
+| `DBConnectionManager.cpp` | **1** | 0 |
+| `GSGASHBillingThread.cpp` | **7** | 0 |
+| `GameForgeBilling.cpp` | **4** | 0 |
+
+- **31 個含 `exec dbo` 的檔，沒有一個是「0 巨集」**。
+- 全 repo `SQLExecDirect` 只出現在 3 個與 DBThread 無關的地方
+  （`KncTools/…/KQuery.cpp`、`Common/ODBC/Odbc.cpp`、`X2ServerProtocol/Odbc.cpp`）；
+  `SQLPrepare` 出現 **0** 次。
+
+⇒ **本 repo 的 DB 呼叫幾乎 100% 走巨集**，所以「A 比 B 多 15 點」**不可能**來自手寫查詢。
+
+🆕 **本輪找到的部分解釋：巨集家族不是 3 個，是 5 個。**
+
+| 巨集 | 定義處 | `.cpp` 使用次數 |
+|---|---|---|
+| `DO_QUERY` | `Common/SubThread.h:86` | **1,828** |
+| `DO_QUERY_NO_ARG` | `Common/SubThread.h:109` | **111** |
+| `DO_QUERY_NO_PROFILE` | `Common/SubThread.h:124` | **111** |
+| `DO_QUERY_DB_THREAD` | `Common/SubThread.h:145` | **0**（死巨集） |
+| `DO_QUERY_ODBC` | `X2ServerProtocol/Odbc.h:17` | **0**（死巨集） |
+
+文件 §3.10.2 標題寫「**三種**呼叫巨集（不是只有 `DO_QUERY`）」→ 實際**五種**。
+（其中 2 個是死巨集，這點文件也沒說。）
+
+**仍未定案**：`1,828 + 111 + 111 = 2,050` 與工具回報的 `1,987` 仍差 63。
+差距最可能來自「同一行含多個巨集呼叫」或「`#ifdef` 死分支」，
+**本輪不宣稱已定案**，維持 §3.9.1 對口徑 A 的 **B 級**標記
+（原本的理由是「無工具可重跑」，現在多一條更強的理由：**解釋機制被證偽**）。
+
+#### (d) 🆕 `檔名` ≠ `DATABASE=` —— 303 / 519（58.4%）不符
+
+| 檔名 | 實際 `DATABASE=` |
+|---|---|
+| `Game01_CN_TJ01_SERVICE.dsn` | **`Game101`** |
+| `Game01_CN_TJ02_SERVICE.dsn` | **`Game102`** |
+| `Game01_CN_WH01_SERVICE.dsn` | **`Game10002`** |
+| `Game01_CN_WH02_SERVICE.dsn` | **`Game05`** |
+| `Game01_CN_ZR03_SERVICE.dsn` | **`Game03`** |
+| `Game01_CN_ZR06_SERVICE.dsn` | **`Game06`** |
+| `Game02_CN_INTERNAL.dsn` | **`Game06`** |
+
+⇒ 遷移／排查時**必須讀 `DATABASE=` 行**，不可用檔名推斷連到哪個世界。
+
+#### (e) ✅ `DATABASE=` 計數的三重口徑（文件 22/21 是對的，但推導少一層）
+
+| 檢驗 | 結果 |
+|---|---|
+| `.dsn` 檔數 | **519** ✅ |
+| 含 `PWD=` | **519** ✅（明文） |
+| `DATABASE=` **原始字面值**種類 | **23**（不是 22） |
+| 去尾隨空白、分大小寫 | **22** ✅ |
+| 去尾隨空白 + 不分大小寫 | **21** ✅ |
+
+`Game01` 有 **3 筆帶尾隨空格**（`Game01␣`），全是 `config/US/game02_US_INTERNAL.dsn`
+（Center / Game / Login 三份）⇒ **先 trim 才得 22**。
+
+#### (f) ✅ 全部吻合（A 級）
+
+| 斷言 | 驗證 |
+|---|---|
+| `gup_create_unit` 的 15 個錯誤碼 `-1,-2,-3,-12…-21,-23,-222` | `.proc.sql` 逐項吻合 ✅ |
+| `fnLevelToExp` Lv.0–75 | `WHEN` **76** 個；抽樣 7 值全中（2,000 / 2,020 / 7,500 / 827,200 / 1,208,200 / 177,810,200 / 1,865,394,200）✅ |
+| 資料庫函式 **21** 個 | 全 repo `.function.sql` **恰 21** ✅ |
+| 口徑 A 基線 2,007 點 / 1,194 名 / `P_` 778 / 31 檔 | `audit_sp_callers.py` 重跑一致 ✅ |
+| 口徑 B 700 / 482；口徑 C 703 / 483 | 兩支工具重跑一致 ✅ |
+| 口徑 C 的機制（SP 名在變數、參數 `+=` 追加） | `CnGameDBThread.cpp:447-452` 實例確認 ✅ |
+
+#### (g) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `♪` 的 code point | Python 逐 byte 讀檔 → `0x266a`，非 `0x00b7` ✅ |
+| 22 個生效元素 | 排除 6 個 `//` 行後重算 = 22 ✅ |
+| 31 檔的分類 | 25 個 `*DBThread.cpp` + 2 個 `*2nd` + 4 個其他 ✅ |
+| 巨集家族 5 個 | `grep -rhoE "#define +(DO_|NO_)"` → 5 個 `DO_QUERY*` ✅ |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1989,7 +2121,7 @@ R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:27
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 103 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 105 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -2096,6 +2228,8 @@ R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:27
 | 101 | `02` §13 | `TWHK_2014_03` 清單含 `SERV_SEPARATE_NET_ERROR`、`SERV_UNITED_SERVER_EU` | 兩者 TWHK **都沒有**（EU 專屬 / BR·CN·EU·ID·IN 專屬） | `grep define` 各 `ServerDefine_*.h` | 手抄旗標清單混入別國旗標 |
 | 102 | `03` §5.2（R53 我自己寫的） | 「`SERV_SEPARATE_NET_ERROR` 只在 3 個檔」 | 實際 **5 個**（含 `_ID.h:276`、`_IN.h:174`） | 全 repo `grep define` | 結論不變，數字更正 |
 | 103 | `01` §2.1 | `KPerformerInfo` 欄位 `performerID`／`memberUID`；`KEvent` 成員 `m_kPerformerInfo` | 實為 `m_dwPerformerID`／`m_setUID`／`m_kDestPerformer`；**三個舊名全 repo 命中 0** | `Event.h:43,52,101` | 手抄漂移，與 `Event.cpp` 對不上 |
+| 104 | `08` §3.9.5 | `g_szInvalidMark[]` 最後一個元素 `L"\\u00B7"`（`·`） | 實為 **`L"♪"`（U+266A）**；個數 22 正確但內容錯 | `Odbc.cpp:1167` | 逐 byte 確認 `0x266a`；正則漏抓「無逗號的最後元素」一度誤算 21 |
+| 105 | `08` §3.9 開頭 | 「把 **31 個 `*DBThread.cpp`** 裡的 `exec dbo`」 | 31 是「含 `exec dbo` 的 `.cpp`」；真正 `*DBThread.cpp` 只有 **25**（含 `2nd` 為 27） | `grep -rlE "exec +dbo\."` + 檔名分類 | 4 個非 DBThread 檔：`DBConnectionManager`/`StoredProcedure`/`GSGASHBillingThread`/`GameForgeBilling` |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 

@@ -47,6 +47,44 @@ DATABASE=ScriptDB          1
 - `ES_BILLING`(48) 與 `ES_Billing`(1) **大小寫不同但是同一個資料庫**
   （SQL Server 的 `DATABASE=` 值不分大小寫）⇒ **相異資料庫實為 21 個、`DATABASE=` 字面值 22 種。**
 - **519 個 `.dsn` 全部含明文 `PWD=`**（先前誤記為 518，`NXWeb.dsn` 也有）。
+
+> ✅ **輪次 58 獨立重算（三重口徑）**
+>
+> | 檢驗 | 命令 | 結果 |
+> |---|---|---|
+> | `.dsn` 檔數 | `find . -iname "*.dsn"` | **519** ✅ |
+> | 含 `PWD=` 的檔數 | `grep -rl "PWD=" --include=*.dsn` | **519** ✅ |
+> | `DATABASE=` **原始字面值**種類 | 不去空白、不分大小寫 | **23**（不是 22） |
+> | 去尾隨空白、分大小寫 | `sed 's/[[:space:]]*$//'` | **22** ✅ |
+> | 去尾隨空白、**不分**大小寫 | 再 `tr A-Z a-z` | **21** ✅ |
+>
+> ⇒ **文件印的 22 / 21 是對的**，但它的推導少一層：
+> `Game01` 有 **3 筆帶尾隨空格**（寫成 `Game01␣`）——
+> 全是 `config/US/game02_US_INTERNAL.dsn`（Center / Game / Login 三份）。
+> 所以「原始字面值」其實是 **23 種**，要**先 trim 才得 22**。
+>
+> 📌 這種「看不到的空白造成計數差 1」與 R56 的旗標計數是同一類問題：
+> **計數前必須先正規化，並在文件裡寫明正規化做了什麼。**
+
+> 🆕 **輪次 58 新增：`檔名` ≠ `DATABASE=` —— 303 / 519（58%）不符**
+>
+> 本卷以下全部按 `DATABASE=` 統計，但**只看檔名會得到完全錯的結論**：
+>
+> | 檔名 | 實際 `DATABASE=` |
+> |---|---|
+> | `Game01_CN_TJ01_SERVICE.dsn` | **`Game101`** |
+> | `Game01_CN_TJ02_SERVICE.dsn` | **`Game102`** |
+> | `Game01_CN_WH01_SERVICE.dsn` | **`Game10002`** |
+> | `Game01_CN_WH02_SERVICE.dsn` | **`Game05`** |
+> | `Game01_CN_ZR03_SERVICE.dsn` | **`Game03`** |
+> | `Game01_CN_ZR06_SERVICE.dsn` | **`Game06`** |
+> | `Game02_CN_INTERNAL.dsn` | **`Game06`** |
+> | `Game01_CN_SERVICE_TEST.dsn` | **`Game`** |
+>
+> **303 / 519（58.4%）** 的檔名前綴與 `DATABASE=` 不一致。
+> ⇒ 遷移或排查時**必須讀 `DATABASE=` 行**，不可用檔名推斷連到哪個世界。
+> 上表也是「`Game01`/`Game02`… 是**同 schema 的不同世界實例**」的直接證據：
+> 同一個 `Game01_*_SERVICE.dsn` 家族裡散落著 6 種不同的世界庫名。
 `Game01` / `Game02` / `Game06` / `Game10001` / `Game10002` / `Game101` / `Game102` 是
 **同 schema 的不同「世界」實例**（分服）。
 
@@ -317,6 +355,44 @@ GRank_Arcade        GRank_Arcade_Server
 
 這是本卷先前**完全沒有做過**的核對：把 31 個 `*DBThread.cpp` 裡的 `exec dbo.*`,
 逐一對到 `DataBase/Database2/` 的 SP 定義檔，**並且用 TWHK 的 `#ifdef` profile 過濾掉死分支**。
+
+> 🚨 **輪次 58 更正：「31 個 `*DBThread.cpp`」是錯的。**
+>
+> 31 是**「含 `exec dbo.` 的 `.cpp` 檔」**總數，不是 `*DBThread.cpp` 的數量：
+>
+> | 口徑 | 檔數 |
+> |---|---|
+> | 含 `exec dbo.` 的 `.cpp` | **31** |
+> | 其中符合 `*DBThread.cpp` | **25** |
+> | 其中符合 `*DBThread[0-9]*.cpp`（含 `DBThread2nd`） | **27** |
+>
+> 4 個不符 `*DBThread*` 命名但含 `exec dbo`：
+> `DBConnectionManager.cpp`、`StoredProcedure.cpp`、
+> `GSGASHBillingThread.cpp`、`GameForgeBilling.cpp`。
+>
+> ⇒ 把 31 誤稱為「31 個 DBThread」會讓人以為差異在 DBThread 內部，
+> 實際上多出的 6 個檔是 `*DBThread2nd` 與 4 個非 DBThread 命名檔。
+>
+> ⚠️ **輪次 58 自我更正（一度寫錯）**：我最初寫「那 4 個檔是手寫 `SQLExecDirect`，
+> 所以口徑 A 比口徑 B 多」。**這個解釋是錯的，已撤回。** 實測：
+>
+> | 檔 | `DO_QUERY` 次數 | `SQLExecDirect` |
+> |---|---|---|
+> | `StoredProcedure.cpp` | **12** | 0 |
+> | `DBConnectionManager.cpp` | **1** | 0 |
+> | `GSGASHBillingThread.cpp` | **7** | 0 |
+> | `GameForgeBilling.cpp` | **4** | 0 |
+>
+> 而且 **31 個含 `exec dbo` 的檔，沒有一個是「0 巨集」**；
+> 全 repo `SQLExecDirect` 只出現在 3 個與 DBThread 無關的地方
+> （`KncTools/…/KQuery.cpp`、`Common/ODBC/Odbc.cpp`、`X2ServerProtocol/Odbc.cpp`），
+> `SQLPrepare` 出現 **0** 次。
+>
+> ⇒ **本 repo 的 DB 呼叫幾乎 100% 走巨集**，所以「A 比 B 多 15 點」**不可能**來自手寫查詢。
+> 最可能的原因是**巨集名稱家族不只 `DO_QUERY` 三個**（例如某些包裝巨集內部才展開成 `DO_QUERY`），
+> 或 A 的字串 grep 抓到被 `#ifdef` 包住的**同一巨集的另一份字串**。
+> **本輪不宣稱已定案** —— 這正是 §3.9.1 把口徑 A 標成 **B 級**的理由，
+> 而現在有了更強的理由：**原本的解釋機制已被證偽**。
 
 ### 3.9.1 三個層級的數字（先分清楚，別混用）
 
@@ -626,14 +702,37 @@ void KODBC::RemoveInvalidMark( IN OUT std::wstring& strData )
 而 `g_szInvalidMark[]`（`Odbc.cpp:1132`）**包含一般空格與全形空格**：
 
 ```cpp
+// Common/ODBC/Odbc.cpp:1132-1168（輪次 58 逐行核對，生效 22 個）
 static const wchar_t* g_szInvalidMark[] = {
     L"'",  L"\"",  L";",  L"--",
     L" ",        // ← 一般空格
-    L"\u3000",   // 全形空格
+    L"　",       // U+3000 全形空格
     L"\t",  L",",  L"`",
-    L"^",  L"&",  L"*",  L"+",  L"=",  L"|",  L"{",  L"}",  L":",  L"?",  L"<",  L">",  L"\u00B7",
+    L"^",  L"&",  L"*",  L"+",  L"=",  L"|",  L"{",  L"}",  L":",  L"?",  L"<",  L">",
+    L"♪"        // ★ U+266A 音符，不是 U+00B7
 };
 ```
+
+> 🚨 **輪次 58 更正：最後一個元素是 `♪`（U+266A），不是 `·`（U+00B7）。**
+>
+> | 項目 | 文件原文 | 實測（`:1167`） |
+> |---|---|---|
+> | 最後一個元素 | `L"\u00B7"` = `·` | **`L"♪"` = U+266A** |
+> | 個數 | 22 | **22** ✅（數量對、內容錯） |
+>
+> 逐行核對方法：`:1132`–`:1168` 共 27 行含 `L"…"`，其中 **5 行被 `//` 註解**
+> （`~` `:1142`、`@` `:1146`、`-` `:1152`、`[` `:1158`、`]` `:1159`、`.` `:1165` —— 共 **6** 行），
+> 生效 **22** 個。
+>
+> ⚠️ **另外兩個文件漏掉的細節**：
+> 1. **`[` 與 `]` 是被 `//#ifdef SERV_INT_ONLY` 註解掉的**（`:1157-1159`）——
+>    又一次「`//#ifdef` 是註解」的實例（R57 同族第 6 次）。
+>    註解寫的是 `SERV_INT_ONLY`，但方括號在 SQL 字串裡本來就常見，移除它有實際風險。
+> 2. **`♪` 這個元素的存在本身就是個設計訊號**：玩家的名字／訊息若含音符字元，
+>    會被 `RemoveInvalidMark` 換成 `*`。這不是「防注入」，是**韓文環境的字集假設**。
+>
+> 📌 使用處（確認不是死碼）：`CnLogDBThread.cpp:232` 與 `ChannelAccountDBThread.cpp:351,668`
+> 等處確實呼叫 `RemoveInvalidMark` / `IsInvalidMarkIn`。
 
 ⇒ **`RemoveInvalidMark` 會把每一個空格換成 `*`。**
 ⇒ 有消毒的 107 個站點，寫進 DB 的字串是「**空格全變星號**」的版本。
@@ -693,13 +792,28 @@ EXEC sp_helptext 'dbo.P_GGuild_BBS_INS';
    再截到第一個頂層逗號
 5. 往後 60 行找 `FETCH_DATA`，抓所有 `>>`
 
-### 3.10.2 三種呼叫巨集（不是只有 `DO_QUERY`）
+### 3.10.2 五種呼叫巨集（不是只有 `DO_QUERY`）
+
+> 🚨 **輪次 58 更正：標題的「三種」是錯的 —— 實際有 5 個巨集。**
+> 且 `DO_QUERY_NO_ARG` 的位置寫成 `:105`，**實際在 `:109`**（`:105` 是前一個巨集的 `}`）。
 
 | 巨集 | 位置 | 用途 | 呼叫點 |
 |---|---|---|---|
 | `DO_QUERY(query, argtype, arg)` | `SubThread.h:86` | 有參數、有 profiler | **1,793** |
-| `DO_QUERY_NO_ARG(query)` | `SubThread.h:105` | **無參數**或已拼好的字串 | **106** |
+| `DO_QUERY_NO_ARG(query)` | **`SubThread.h:109`** | **無參數**或已拼好的字串 | **106** |
 | `DO_QUERY_NO_PROFILE(query, argtype, arg)` | `SubThread.h:124` | 有參數、不計 profiler | **88** |
+| `DO_QUERY_DB_THREAD(dbID, query)` | **`SubThread.h:145`** | 以 dbID 指定連線 | **0** ⚠️ 死巨集 |
+| `DO_QUERY_ODBC(odbc, x)` | **`X2ServerProtocol/Odbc.h:17`** | 指定 ODBC 物件 | **0** ⚠️ 死巨集 |
+
+> 🆕 **兩個死巨集**（`DO_QUERY_DB_THREAD` / `DO_QUERY_ODBC`）
+> 在整個 `.cpp` 裡**使用 0 次**（`grep -rhoE "\bDO_QUERY_DB_THREAD[[:space:]]*\("`）。
+> 它們是**其他分支或外掛留下的**：`DO_QUERY_ODBC` 屬於 `X2ServerProtocol`（另一個專案目錄），
+> 定義了但沒有任何 `KncWX2Server` 的程式碼引用。
+> ⇒ 重寫時**不必實作這兩個**。
+>
+> 📌 這也修正了一個可能的誤解：本 repo **幾乎 100% 走巨集**，
+> `SQLExecDirect` 全 repo 只出現在 3 個與 DBThread 無關的檔案，
+> `SQLPrepare` **0** 次。
 
 > ⚠️ **輪次 27 更正 `NO_PROFILE` 90 → 88**，並補上三種口徑（差異全部來自「query 是不是 `exec dbo.*`」）：
 >
@@ -709,6 +823,24 @@ EXEC sp_helptext 'dbo.P_GGuild_BBS_INS';
 > | 寬鬆 | 任何 `DO_QUERY_NO_PROFILE( L"...", L"fmt" )` | 108 |
 > | 文件原值 | 未載明 | 90 |
 >
+> ✅ **輪次 58 重測並補上「88 是怎麼來的」**
+>
+> 用「字面 `L"exec dbo`」口徑重跑，得 **90**，比文件的 88 多 2。
+> 逐筆追查後 **90 − 2 = 88，文件正確**：
+>
+> | 位置 | 為什麼不算 |
+> |---|---|
+> | `GameForgeBilling.cpp:902` | 前面有 `//` —— 直接註解 |
+> | `GameForgeBilling.cpp:905` | 在 `:904` 起的 `/* … */` 區塊內；且它前面有 `// 임시` + `return iRet;`，**執行期根本不可達** |
+>
+> ⇒ 這兩筆都**不是 `#ifdef` 死分支，是真正的死碼**。
+> 文件只寫「輪次 27 更正 90 → 88」而沒說這 2 筆在哪，這正是「**數字對但推導不可重現**」的典型。
+> 現在補上了，88 從 **B 級升為 A 級可重現**。
+>
+> 📌 本輪親自踩到的教訓（值得記在方法論）：
+> **我兩次用粗略計數懷疑文件（見 §3.9 開頭 `NO_ARG` 位置、本節 90 vs 88），兩次都是我的工具較差。**
+> 依「先懷疑工具」原則，這才是常態 —— 文件被稽核過 20+ 輪，而我的 grep 每次都是新的。
+
 > 寬鬆減嚴格 = 20，就是那些**直接寫 SQL 而非呼叫 SP** 的用法
 > （例如 `DO_QUERY_NO_PROFILE( L"SELECT ProxyID FROM dbo.LCenterProxy(NOLOCK)", L"WHERE ServerUID = %d", ... )`）。
 > 這 20 個不是 SP 呼叫，本來就不該算進來，但原值的 90 也不等於任何一種口徑 ⇒ 應為早期版本殘留。
