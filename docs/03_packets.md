@@ -129,7 +129,20 @@ migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續�
 
 ### 1.3 依前綴分組（實測）
 
-**客戶端（`EventID_Client.h` + `_Global.h`，1302 個）**
+> 📐 **口徑宣告（輪次 38 補）**：下面兩張表的「N 個」=
+> 該檔 `_ENUM(...)` 的**條目總數，含邊界哨兵**。
+> 客戶端的 1302 **包含** `EGS_CLIENT_EVENT_ID_END`（值 1322）；
+> 伺服器的 2061 **包含** `EVENT_EVENTID_SENTINEL`（值 3383）。
+> 因此「客戶端前綴總和 1276+20+2+2+1+1 = **1302**」自洽，
+> 但**這 1302 不是 1302 個訊息** —— 扣掉 `_END` 哨兵後是 **1301 個**，
+> 再扣掉 §1.2 說的 2 個別名才是真實 ID 數。
+> （`tools/expand_eventid.py` 給的權威值：槽位 3,384 / 真實 ID 3,381 / 哨兵 3 / 別名 2。）
+>
+> **為什麼要寫這段**：1276 這個數字只有在「含 `_END`」時才成立，
+> 我一度以為文件多算 1，實測後確認**文件對、我的口徑錯**。
+> 但讀者從原文看不出 1302 含哨兵，會以為前綴總和 = 訊息數。
+
+**客戶端（`EventID_Client.h` + `_Global.h`，1302 個條目／1301 個訊息）**
 
 | 前綴 | 數量 | 意義 |
 |---|---|---|
@@ -140,7 +153,7 @@ migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續�
 | `ENX_` | 1 | Elm → NeXon（平台） |
 | `ESG_` | 1 | Elm → Global |
 
-**伺服器（`EventID_Server.h` + `_Global.h`，2061 個）**
+**伺服器（`EventID_Server.h` + `_Global.h`，2061 個條目／2060 個訊息）**
 
 | 前綴 | 數量 | 意義 |
 |---|---|---|
@@ -165,6 +178,23 @@ migration 對照表必須是 **3,381 筆的完整映射**，不能用「連續�
 | `DMP_` / `NAVER_` / `DLG_` | 2 / 2 / 1 | 除錯轉儲 / Naver 頻道 / 下載 |
 | `E_`（單底線 15 個） | 15 | **伺服器端**系統通知：`E_KICK_USER_NOT`、`E_STATISTICS_INFO_NOT`、`E_HENIR_RANKING_LOG_NOT`、`E_LOCAL_LOG_*`（9 個）、`E_DISCONNECT_SERVER_REPORT_NOT`、`E_LOCAL_LOG_UNDEFINED_QUEST_TEMPLET_NOT` |
 | `EMAIL_` / `DCHATLOG_` / `EVENT_` | 各 1 | 信件 / 聊天紀錄 / 活動 |
+
+**伺服器表總和驗算**（輪次 38 全量重算，`expand_eventid.enum_body()`）：
+
+```
+744 DBE_  + 509 ERM_  + 240 ELG_  + 108 EGB_  + 98 EPM_  + 76 ENX_
++62 ELOG_ + 49 EBILL_+ 33 EGIANT_+ 23 ECN_  + 15 E_    + 15 SOAP_
++14 ETR_  + 14 EPUBLISHER_ + 14 EPL_  + 11 EGASH_+  7 ESR_  +  6 EAS_
++ 6 EJSON_+  5 ENAUN_+  4 EGS_  +  2 DMP_  +  2 NAVER_+  1 DLG_
++ 1 EMAIL_+  1 DCHATLOG_ + 1 EVENT_  = 2,061 條目
+```
+
+`2,061` 條目 **包含** `EVENT_EVENTID_SENTINEL`（值 3383），
+扣掉後是 **2,060 個訊息**。✅ 與工具吻合。
+
+> ⚠️ 這張表**有** `EVENT_` 這一列（`EVENT_EVENTID_SENTINEL`），
+> 只是原文寫在 `EMAIL_ / DCHATLOG_ / EVENT_` 的合併格裡，
+> 很容易被讀成「只有 2 個前綴」而少算 1。現已展開。
 
 ### 1.4 命名慣例
 
@@ -268,15 +298,64 @@ if (iEval == 0 || GetServerClass(destPI) == 0) {
 }
 ```
 
-**三個層級的語意**：
+**三個層級的語意**（`KncSend.cpp:37-180`，輪次 38 逐行核對原始碼重寫）：
 
-| 比較結果 | 語意 | 處理方式 |
+| 比較結果 | 語意 | 實際處理（原始碼在說什麼） |
 |---|---|---|
-| `iEval == 0` | 同層 | 本地處理（`_CASE` 或管理器佇列） |
-| `iEval > 0` | 目標層級**更高**（如 Game → Center） | 交給 `ProxyManager` 送出，走 socket |
-| `iEval < 0` | 目標層級**更低**（如 Center → Game） | 交給 `KActorManager` 佇列，下一 tick |
+| `iEval == 0` | 同層 | 進 `switch (GetPerformerClass(dest))`，依 `PC_*` 分派（見下） |
+| `iEval > 0` | 目標層級**更高**（Game → Center） | `SiKProxyManager()->SendPacket()`，走 socket 出去 |
+| `iEval < 0` | 目標層級**更低**（Center → Game） | **不是**直接交給 `KActorManager` 佇列 —— 見下方「下行的真相」 |
 
-`destPI & 0xF00 == 0`（純 DB 目標，如 `PI_ACCOUNT_DB = PC_ACCOUNT_DB`）視為同層直送。
+#### 同層分派（`iEval == 0` 或 `GetServerClass(dest) == 0`）
+
+| `PC_*` 分支 | 行為 |
+|---|---|
+| `PC_SERVER` | 若 dest 的 UID 集合含本伺服器 UID ⇒ `KBaseServer::QueueingEvent()`；否則 `ProxyManager::SendPacket()` |
+| **13 個 DB 類**（`PC_ACCOUNT_DB`、`PC_GAME_DB`、`PC_GAME_DB_2ND`、`PC_LOG_DB`、`PC_LOG_DB_2ND`、`PC_SMS_DB`、`PC_NX_WEB_DB`、`PC_CHAT_LOG_DB`、`PC_KOG_BILLING_DB`、`PC_PUBLISHER_BILLING_DB`、`PC_ID_PCBANG_AUTH_DB`、`PC_JP_RELAY_DB`、`PC_EVENT_DB`、`PC_PUBLISHER_AUTH_DB`、`PC_SCRIPT_DB`） | 全部 fall-through 到同一行 `SiKDBLayer()->QueueingEvent()` |
+| `PC_USER` | 對 UID 集合逐一 `KActorManager::Get(uid)` 找本地 actor；找到 ⇒ `QueueingEvent(Clone())`；找不到但 trace 非空 ⇒ `ProxyManager::SendPacket()` 轉送 |
+| `PC_CHARACTER` | 同上但用 `FindCID(cid)` + `QueueingByCID()` |
+| `PC_ROOM` | **僅當 `GetServerClass(dest) == SC_GAME`** 才 `KRoomManager::QueueingEventToRoom()`，否則靜默丟棄 |
+| `default` | 印 `"글쎄 누구한테 보내는 거냐."`（「誰知道你要發給誰」）錯誤日誌 |
+
+> ⚠️ 上表 DB 分支實際有 **15 個** `case`（含 `PC_PUBLISHER_AUTH_DB`、`PC_SCRIPT_DB`）。
+> 本文原寫「13 個」是我第一次數錯，已更正。注意 `PC_JP_RELAY_DB` 的
+> `#ifdef SERV_RELAY_DB_CONNECTION` 是**被註解掉的**（`//#ifdef`）——
+> 所以這個 case **無條件編譯**，即使 TWHK 沒有日本中繼 DB。
+
+#### 下行的真相（`iEval < 0`）—— 🔴 本文原本寫錯了
+
+原本寫「交給 `KActorManager` 佇列，下一 tick」。實際原始碼是：
+
+```
+if (iEval < 0) {
+    if (GetPerformerClass(dwPIFrom_) == PC_USER) {
+        // "SendPacket을 써라."（你該用 SendPacket）→ return，什麼都不做
+        return;
+    }
+    if (spEvent_->IsEmptyTrace()) {
+        // "어디로 보내야 하나.."（該往哪送..）→ return
+        return;
+    }
+    UidType nTo = spEvent_->GetLastSenderUID();
+    if (nTo == 0)  KActorManager::QueueingToAll(spEvent_);   // 廣播
+    else           KActorManager::QueueingTo(nTo, spEvent_); // 沿 trace 回上一跳
+}
+```
+
+也就是說，下行**不是單純排進佇列**，而是：
+
+1. **呼叫端是使用者（`PC_USER`）時直接拒絕** —— 使用者端不得直接往下級伺服器發事件；
+2. **沒有 trace 時直接丟棄**（只記錯誤日誌）；
+3. 有 trace 時**沿 `GetLastSenderUID()` 回上一跳**；`nTo == 0` 才退化成廣播。
+
+> **為什麼這件事重要**：這是整個事件路由的**迴圈防護**。
+> 「往下級送」實際語意是「**沿原路退回**」，不是「送到某個下級伺服器」。
+> 重寫時若照原文做成「丟進佇列下一 tick 處理」，就少了這個防護，
+> 事件會在伺服器之間來回彈。
+
+`GetServerClass(dest) == 0`（純 DB 目標，如 `PI_ACCOUNT_DB = PC_ACCOUNT_DB`，
+其 `SC_` 位為 0）**不等於**「同層」，而是 `iEval == 0 || 這個條件` 的**或**關係
+—— 即 DB 目標**無論層級比較結果為何**都進同層分派。
 
 ### 2.5 具名 Performer ID（節錄）
 
