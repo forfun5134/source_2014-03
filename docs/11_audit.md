@@ -40,6 +40,7 @@
 | `tools/audit_ifdef_shutdowns.py` | 無路徑訊息按 guard 巨集聚合；`--undef` 印出 37 條關閉清單；`--detail` 列事件明細 | `03` §8.1.7 |
 | `tools/expand_gsuser_workorders.py` | 把 `KGSUser` 的 7 個優先序組展開成完整 EventID 清單（`--count` 摘要、`--group Pn` 單組） | `07` §5A.4.3 |
 | `tools/audit_case_rebinding.py` | `_CASE` 第二引數的型別改綁：逐站點列出，並按 struct／純量／STL 分類（`--kind`、`--check`） | `03` §8.1.5.2 |
+| `tools/audit_sp_contracts.py` | 無定義檔 SP 的呼叫契約反推（arity、呼叫點、`--detail`、`--conflict`） | `08` §3.10.8 |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -57,6 +58,7 @@ python3 tools/audit_render_assertions.py          # 約 5 秒
 python3 tools/audit_ifdef_shutdowns.py            # 約 4 秒（--undef / --detail 另有輸出）
 python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --group P1）
 python3 tools/audit_case_rebinding.py             # 約 3 秒（--kind STL / --check）
+python3 tools/audit_sp_contracts.py               # 約 10 秒（--detail P_ / --conflict）
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**
@@ -238,6 +240,13 @@ python3 tools/audit_case_rebinding.py             # 約 3 秒（--kind STL / --c
 1. **249 個 `P_*` SP 的本體**（`08` §3.9.6）
    ⇒ 需要執行中的 SQL Server，`sys.sql_modules` 匯出。
    **這是整個重寫最大的單一未知。**
+
+   ~~部分緩解~~ ✅ **輪次 23**：`08` §3.10.8 已把 **430 個「無定義但有呼叫」的 SP
+   契約全部反推出來**（`P_` 251 名 / 349 點、含 arity 分佈與完整對照表）。
+   ⇒ **能做的都做了**：知道「誰呼叫、幾個參數、什麼順序」，
+   可以**驗證匯出是否正確**、可以**先寫呼叫端的新實作**。
+   ⇒ **不能**取代匯出：SP 內部邏輯、輸出欄位名、OUTPUT 參數型別仍然只有資料庫能回答。
+   ⇒ 這條缺口因此從「完全未知」降級為「契約已知、實作未知」。
 
 2. ~~554 個「有 struct 無 handler」的訊息語意~~ → **輪次 16 已解決**
    （`tools/audit_message_paths.py`：實際 2,651 個有活路徑、729 個真的無路徑）。

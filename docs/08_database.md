@@ -695,6 +695,566 @@ typedef __int64 UidType;
 ⇒ **結論：反推可以重建「呼叫契約」（誰呼叫、幾個參數、什麼順序、回傳幾欄），
 但無法重建「SP 內部邏輯」。DB 層重寫的前置作業仍然是 §3.9.6 的匯出動作。**
 
+### 3.10.8 `P_*` 家族：0 支定義，卻有 251 個名字、349 個呼叫點
+
+§3.9.2 說「`P_` 系列在 repo 內完全沒有定義檔」，`§3.10.7` 說「對策是從執行中 DB 匯出」。
+本節把**在那之前能做的事**做完：把 430 個「無定義但有呼叫」的 SP 契約全部反推出來。
+
+工具：`python3 tools/audit_sp_contracts.py`（`--detail P_`、`--conflict`）
+
+#### 三個層級的數字（都要連度量名一起引用）
+
+| 度量 | 值 |
+|---|---|
+| `DO_QUERY` 系列解析出的**活**呼叫點（TWHK profile） | **700** |
+| 相異 SP 名 | **482** |
+| 其中**沒有定義檔**的呼叫點 | **607** |
+| 其中**沒有定義檔**的相異 SP 名 | **430** |
+
+家族分佈：
+
+| 家族 | SP 名 | 呼叫點 | 無定義名 |
+|---|---|---|---|
+| **`P_`** | **251** | **349** | **251** |
+| `gup_` | 155 | 251 | 103 |
+| `mup_` | 41 | 60 | 41 |
+| `EBP_` | 20 | 25 | 20 |
+| `other` | 9 | 9 | 9 |
+| `lup_` | 6 | 6 | 6 |
+
+⚠️ **與 §3.9.1 的 715 點 / 489 名不同，不是矛盾，是度量不同**：
+§3.9.1 是「`exec dbo.` 全文 grep 後以 profile 過濾」，
+本節是「`DO_QUERY` 巨集解析後以 profile 過濾」。
+兩者差在：本節**排除了已註解掉的呼叫**（舊工具有 13 處誤收），
+且**把 `+=` 逐個追加的迴圈式查詢算成一次**而不是 36 次。
+
+#### 反推出的 arity 分佈（597 個非動態呼叫點）
+
+| arity | 呼叫點 |
+|---|---|
+| 0 | 24 |
+| 1 | 174 |
+| 2 | 126 |
+| 3 | 79 |
+| 4 | 35 |
+| 5 | 37 |
+| 6 | 31 |
+| 7 | 29 |
+| 8 | 20 |
+| 9 | 11 |
+| 10 | 6 |
+| 11 | 4 |
+| 12 | 2 |
+| 13 | 1 |
+| 14 | 1 |
+| 15 | 1 |
+| 16 | 5 |
+| 17 | 2 |
+| 18 | 1 |
+| 22 | 1 |
+| 23 | 1 |
+| 27 | 1 |
+| 28 | 1 |
+| 34 | 1 |
+| 41 | 1 |
+| 51 | 1 |
+| 67 | 1 |
+
+⇒ **arity 1 與 2 合計 300 個（300/597 = 50.3%）**，是最常見的形狀。
+⇒ 最長的是 **67 個參數**（批次插入型 SP）。
+⇒ 有 **5 支參數數量由迴圈決定**（見下），不能當成固定 arity。
+
+#### ⚠️ 5 支「動態 arity」的 SP：參數是迴圈拼出來的
+
+這 5 支不能只看格式字串 —— 它們的名稱存進變數，參數用 `+=` 一個一個追加：
+
+```cpp
+// CnGameDBThread.cpp:447-514
+std::wstring wstrQuerySP = L"exec dbo.P_GItem_Total_Trade ";   // 名稱
+wstrQuerySP += boost::str( boost::wformat( L"%d" ) % iTemp_Type );
+for( ... ) wstrQuerySP += boost::str( boost::wformat( L", %d" ) % vitDBUpdate->m_iUnitUID );
+for( ... ) wstrQuerySP += boost::str( boost::wformat( L", %d" ) % vitDBUpdate->m_iChangedED );
+for( ... ) { ... 每個 item 追加 2 個 ... }
+for( ; index < 10 ; ++index )     // ← 不足 10 組時**補零到固定長度**
+{
+    wstrQuerySP += boost::str( boost::wformat( L", %d" ) % iTemp_Zero );
+    wstrQuerySP += boost::str( boost::wformat( L", %d" ) % iTemp_Zero );
+}
+DO_QUERY_NO_ARG( wstrQuerySP.c_str() );
+```
+
+| SP | 追加次數 | 位置 |
+|---|---|---|
+| `P_GItem_Total_Trade` / `_New` | 36 | `CenterServer/CnGameDBThread.cpp` |
+| `P_GItem_Total_Pshop` / `_New` / `P_GPShopInfo_INS_TradeNew` | 126 | `LoginServer/LoginGameDBThread.cpp` |
+
+⇒ **這些 SP 收的是「可變長度的陣列」**，用補零撐到固定上限（每角色 10 組、最多 20 組）。
+⇒ 重寫時**不能把它們當成固定 arity**；這是 §3.9.4「參數是 printf 拼接」的最極端案例。
+
+#### 順帶修掉舊反推器的 3 個誤判
+
+| 問題 | 後果 | 修正 |
+|---|---|---|
+| 只去 `//` 與 `/* */`，沒判斷「這一行是否在塊註解內」 | 把 `ChannelAccountDBThread.cpp` 一個數十行長 `/* */` 區塊內的 **3 個死呼叫**當成活的 | 標記塊註解覆蓋行 |
+| `split_top` 不追蹤字串引號 | 格式字串 `L"%d, %d, %d"` 內部的逗號被當成引數分隔 ⇒ **597 個非動態呼叫點中有 574 個被誤算成 arity 1** | 加上引號狀態機 |
+| 用 `fmt.count('%')` 算參數數 | `%%` 被當一個參數 | 改用完整轉換規格正則 |
+
+⚠️ 第二項的代價最大：修正前統計出的 arity 分佈是「arity 1 佔 96%」，
+看起來像「所有 SP 都只收一個參數」，**與事實完全相反**。
+
+#### 完整契約表（430 支，依名稱排序）
+
+| SP 名 | arity | 呼叫點 | 首次出現位置 |
+|---|---|---|---|
+| `EBP_BillEvent_SEL` | 0 | 1 | `GameServer/GSBillingDBThread.cpp:319` |
+| `EBP_BillOrder_GameServer_SET` | 9 | 1 | `LoginServer/LoginBillingDBThread.cpp:793` |
+| `EBP_BillOrder_Result` | 2 | 1 | `LoginServer/LoginBillingDBThread.cpp:877` |
+| `EBP_BuyCashItemLockerCount_CHK` | 4 | 2 | `GameServer/GSBillingDBThread.cpp:1360` |
+| `EBP_BuyCashItemLocker_Package_SEL` | 2 | 1 | `GameServer/GSBillingDBThread.cpp:889` |
+| `EBP_BuyCashItemLocker_SEL` | 2 | 1 | `GameServer/GSBillingDBThread.cpp:414` |
+| `EBP_BuyCashItemTake_SET` | ? | 2 | `GameServer/GSBillingDBThread.cpp:790` |
+| `EBP_BuyItem` | 16 | 1 | `GameServer/GSBillingDBThread.cpp:692` |
+| `EBP_BuyItemLog_INS` | 16 | 1 | `GameServer/GSBillingDBThread.cpp:606` |
+| `EBP_Cash_Total_USERUID_SEL` | 1 | 1 | `GameServer/GSBillingDBThread.cpp:359` |
+| `EBP_CouponOrder_Result` | 5 | 2 | `GameServer/GSBillingDBThread.cpp:1119` |
+| `EBP_CouponOrder_SET` | 9 | 2 | `GameServer/GSBillingDBThread.cpp:1063` |
+| `EBP_CouponOrder_USE` | 8 | 1 | `GameServer/GSBillingDBThread.cpp:920` |
+| `EBP_Prepare_Buy_Product_CHK` | 16 | 1 | `GameServer/GSBillingDBThread.cpp:463` |
+| `EBP_Prepare_Gift_Product_CHK` | 16 | 1 | `GameServer/GSBillingDBThread.cpp:534` |
+| `EBP_ProductAttribute_SEL` | 0 | 1 | `GameServer/GSBillingDBThread.cpp:197` |
+| `EBP_ProductPackage_SEL` | 0 | 1 | `GameServer/GSBillingDBThread.cpp:235` |
+| `EBP_Product_SEL` | 0 | 1 | `GameServer/GSBillingDBThread.cpp:153` |
+| `EBP_ReleaseTick_SEL` | 0 | 1 | `GameServer/GSBillingDBThread.cpp:104` |
+| `EBP_TranNumberServer_INT` | 0 | 2 | `GameServer/GSBillingDBThread.cpp:999` |
+| `ELSAddGpoint` | 7 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:679` |
+| `ELSLessGPoint` | 9 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:226` |
+| `ELSLessGashTransLog` | 13 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:534` |
+| `GetGamePoint` | 1 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:74` |
+| `P_AbuserList_INS` | 3 | 1 | `GameServer/GSLogDBThread.cpp:4337` |
+| `P_AbuserList_SEL` | 2 | 2 | `CenterServer/CnLogDBThread.cpp:1067` |
+| `P_ChatLog_INS` | 6 | 1 | `CenterServer/CnLogDBThread.cpp:235` |
+| `P_CheatLog_INS` | 6 | 1 | `GameServer/GSLogDBThread.cpp:2484` |
+| `P_DropEvent_SEL` | 1 | 1 | `CenterServer/CnLogDBThread.cpp:1108` |
+| `P_DropEvent_UPD` | 3 | 1 | `CenterServer/CnLogDBThread.cpp:1153` |
+| `P_ESRewardList_SET` | 1 | 1 | `GameServer/GSRelayDBThread.cpp:168` |
+| `P_ESReward_SEL` | 1 | 1 | `GameServer/GSRelayDBThread.cpp:136` |
+| `P_ESUnitInfo_SET` | 10 | 1 | `GameServer/GSRelayDBThread.cpp:91` |
+| `P_EventInfo_SEL` | 1 | 3 | `CenterServer/CnLogDBThread.cpp:852` |
+| `P_FrameRate_SET` | 11 | 1 | `GameServer/GSLogDBThread.cpp:791` |
+| `P_GAdvertisementEvent_INT` | 2 | 1 | `GameServer/GSGameDBThread.cpp:20171` |
+| `P_GAdvertisementEvent_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2570` |
+| `P_GBankShare_CHK` | 1 | 1 | `GameServer/GSGameDBThread.cpp:9450` |
+| `P_GBankShare_INS` | 3 | 1 | `GameServer/GSGameDBThread.cpp:20130` |
+| `P_GBuffeffect_UPD` | 3 | 1 | `GameServer/GSGameDBThread.cpp:7116` |
+| `P_GCoolTime_INS` | 4 | 1 | `GameServer/GSGameDBThread.cpp:7071` |
+| `P_GCoolTime_INS_New` | 18 | 1 | `GameServer/GSGameDBThread.cpp:6779` |
+| `P_GCoolTime_INS_Quick` | 22 | 1 | `GameServer/GSGameDBThread.cpp:6950` |
+| `P_GCoolTime_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:1024` |
+| `P_GCouple_Info_INT_UPD` | 6 | 5 | `CenterServer/CnGameDBThread.cpp:782` |
+| `P_GCouple_Info_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3455` |
+| `P_GCouple_Info_SEL_Check` | 1 | 1 | `GameServer/GSGameDBThread.cpp:22558` |
+| `P_GCouple_Info_SEL_PartnerInfo` | 1 | 1 | `LoginServer/LoginGameDBThread.cpp:3196` |
+| `P_GCouple_Info_UPD_LastLogOffDate` | 2 | 1 | `GameServer/GSGameDBThread.cpp:23103` |
+| `P_GCouple_Info_UPD_RegDate` | 3 | 1 | `GameServer/GSGameDBThread.cpp:23330` |
+| `P_GCouple_WeddingInfo_INT` | 7 | 1 | `GameServer/GSGameDBThread.cpp:22702` |
+| `P_GCouple_WeddingInfo_SEL` | 0 | 1 | `LoginServer/LoginGameDBThread.cpp:3111` |
+| `P_GCouple_WeddingInfo_UPD` | 1 | 2 | `CenterServer/CnGameDBThread.cpp:799` |
+| `P_GCouple_WeddingInvitation_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:23225` |
+| `P_GCouple_WeddingInvitation_Wedding_INT` | 2 | 1 | `GameServer/GSGameDBThread.cpp:14525` |
+| `P_GDenyOption_SEL` | 1 | 2 | `GameServer/GSGameDBThread.cpp:2426` |
+| `P_GDenyOption_UPD` | 7 | 1 | `GameServer/GSGameDBThread.cpp:6048` |
+| `P_GEventDungeonData_GET` | 1 | 1 | `GameServer/GSGameDBThread.cpp:1238` |
+| `P_GEventDungeonData_SET` | 4 | 1 | `GameServer/GSGameDBThread.cpp:4600` |
+| `P_GEventElesisClassChange_GET` | 1 | 1 | `GameServer/GSGameDBThread.cpp:1682` |
+| `P_GEventElesisClassChange_SET` | 4 | 2 | `GameServer/GSGameDBThread.cpp:24777` |
+| `P_GEventEndYear_GET` | 2 | 1 | `GameServer/GSGameDBThread.cpp:1655` |
+| `P_GEventEndYear_UPD` | 2 | 1 | `GameServer/GSGameDBThread.cpp:24634` |
+| `P_GEventNewYear_GET` | 2 | 1 | `GameServer/GSGameDBThread.cpp:1665` |
+| `P_GEventNewYear_SET` | 3 | 1 | `GameServer/GSGameDBThread.cpp:24652` |
+| `P_GEventTradeCount_GET` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3509` |
+| `P_GEventTradeCount_UPD` | 1 | 1 | `GameServer/GSGameDBThread.cpp:15883` |
+| `P_GEvent_GlobalMission_INS` | 2 | 1 | `GameServer/GSGameDBThread.cpp:24748` |
+| `P_GEvent_Spirit_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:905` |
+| `P_GEvent_Spirit_SET` | 2 | 1 | `GameServer/GSGameDBThread.cpp:7222` |
+| `P_GGuild_Name_CHK` | 1 | 1 | `LoginServer/LoginGameDBThread.cpp:2768` |
+| `P_GGuild_Name_UPT` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:2806` |
+| `P_GItemAttribute_SEL_BankItem` | 1 | 1 | `GameServer/GSGameDBThread.cpp:19852` |
+| `P_GItemInventorySize_INS` | 3 | 1 | `GameServer/GSGameDBThread.cpp:24935` |
+| `P_GItemInventorySize_SEL_Bank` | 1 | 1 | `GameServer/GSGameDBThread.cpp:19682` |
+| `P_GItemSeal_SEL_BankItem` | 1 | 1 | `GameServer/GSGameDBThread.cpp:19908` |
+| `P_GItemSocket_Random_INT_UPD` | 7 | 3 | `GameServer/GSGameDBThread.cpp:4281` |
+| `P_GItemSocket_Random_SEL` | 1 | 2 | `GameServer/GSGameDBThread.cpp:3734` |
+| `P_GItemSocket_SET` | 8 | 4 | `CenterServer/CnGameDBThread.cpp:230` |
+| `P_GItem_Check` | 2 | 1 | `GameServer/GSGameDBThread.cpp:13409` |
+| `P_GItem_Equipped_Item_SEL` | 1 | 3 | `Common/ODBC/StoredProcedure.cpp:118` |
+| `P_GItem_GET_BankItem_New` | 1 | 1 | `GameServer/GSGameDBThread.cpp:19704` |
+| `P_GItem_ItemList_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3775` |
+| `P_GItem_Total_Pshop` | 動態 | 3 | `LoginServer/LoginGameDBThread.cpp:1883` |
+| `P_GItem_Total_Pshop_New` | 動態 | 3 | `LoginServer/LoginGameDBThread.cpp:1880` |
+| `P_GItem_Total_Trade` | 動態 | 2 | `CenterServer/CnGameDBThread.cpp:449` |
+| `P_GItem_Total_Trade_New` | 動態 | 2 | `CenterServer/CnGameDBThread.cpp:447` |
+| `P_GItem_Trade_BankItem_New` | 7 | 2 | `GameServer/GSGameDBThread.cpp:7475` |
+| `P_GItem_UPT_UnitClassChange` | 3 | 1 | `GameServer/GSGameDBThread.cpp:20720` |
+| `P_GNote_UPT_UnitClassChange` | 3 | 1 | `GameServer/GSGameDBThread.cpp:20669` |
+| `P_GPShopInfo_SEL_ShopCheck` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3086` |
+| `P_GPShopItem_SEL` | 1 | 3 | `GameServer/GSGameDBThread.cpp:3111` |
+| `P_GPet_Info_DEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:24324` |
+| `P_GPet_Info_PickUP_UPT` | 1 | 2 | `GameServer/GSGameDBThread.cpp:18974` |
+| `P_GPet_Info_UPD_ChangePet` | 2 | 1 | `GameServer/GSGameDBThread.cpp:21773` |
+| `P_GPet_Info_UPT` | 2 | 1 | `GameServer/GSGameDBThread.cpp:19154` |
+| `P_GPost_DEL_System` | 2 | 1 | `GameServer/GSGameDBThread.cpp:14476` |
+| `P_GPost_DEL_Wedding` | 3 | 2 | `GameServer/GSGameDBThread.cpp:14417` |
+| `P_GPost_INS` | 23 | 1 | `GameServer/GSGameDBThread.cpp:13796` |
+| `P_GPshopInfo_INT` | 4 | 1 | `GameServer/GSGameDBThread.cpp:19415` |
+| `P_GQuests_Complete_DEL_UnitClassChange` | 2 | 1 | `GameServer/GSGameDBThread.cpp:20766` |
+| `P_GQuests_Complete_UPT_UnitClassChange` | 3 | 1 | `GameServer/GSGameDBThread.cpp:20855` |
+| `P_GQuests_DEL_UnitClassChange` | 2 | 1 | `GameServer/GSGameDBThread.cpp:20809` |
+| `P_GQuests_UPT_UnitClassChange` | 3 | 1 | `GameServer/GSGameDBThread.cpp:20907` |
+| `P_GRiding_INT` | 3 | 1 | `GameServer/GSGameDBThread.cpp:22414` |
+| `P_GRiding_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:22351` |
+| `P_GRiding_UPD` | 4 | 1 | `GameServer/GSGameDBThread.cpp:7188` |
+| `P_GRiding_UPD_Deleted` | 2 | 1 | `GameServer/GSGameDBThread.cpp:22453` |
+| `P_GSkillSlot2_New_BUY` | 3 | 1 | `GameServer/GSGameDBThread.cpp:15101` |
+| `P_GSkillSlot2_New_INS` | 7 | 1 | `GameServer/GSGameDBThread.cpp:5882` |
+| `P_GSkillSlot2_New_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2214` |
+| `P_GSkillSlot_New_INS` | 6 | 2 | `GameServer/GSGameDBThread.cpp:2180` |
+| `P_GSkillSlot_New_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2118` |
+| `P_GSkill_BeforeList_INS` | 1 | 1 | `GameServer/GSGameDBThread.cpp:16113` |
+| `P_GSkill_Cash_UPD_C` | 2 | 1 | `GameServer/GSGameDBThread.cpp:21300` |
+| `P_GSkill_Expand_INS` | 2 | 1 | `GameServer/GSGameDBThread.cpp:25191` |
+| `P_GSkill_Expand_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:859` |
+| `P_GSkill_Expand_UPD` | 2 | 1 | `GameServer/GSGameDBThread.cpp:25296` |
+| `P_GSkill_New_All_DEL_20131212` | 9 | 2 | `GameServer/GSGameDBThread.cpp:11229` |
+| `P_GSkill_New_All_DEL_UnitClassChange_20131212` | 10 | 1 | `GameServer/GSGameDBThread.cpp:20376` |
+| `P_GSkill_New_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2043` |
+| `P_GSkill_New_UPD` | 5 | 7 | `GameServer/GSGameDBThread.cpp:11108` |
+| `P_GSkill_Unsealed_UPT_UnitClassChange` | 3 | 1 | `GameServer/GSGameDBThread.cpp:20618` |
+| `P_GUnitLastPosition_GET` | 1 | 2 | `Common/ODBC/StoredProcedure.cpp:362` |
+| `P_GUnitLastPosition_UPT` | 4 | 1 | `GameServer/GSGameDBThread.cpp:6647` |
+| `P_GUnitNickName_SEL_UnitUID` | 1 | 2 | `LoginServer/LoginGameDBThread.cpp:3348` |
+| `P_GUnitPVP_Season2_GET` | 1 | 3 | `GameServer/GSGameDBThread.cpp:1081` |
+| `P_GUnitPVP_Season2_UPT` | 11 | 2 | `GameServer/GSGameDBThread.cpp:5283` |
+| `P_GUnitPlayInfo_INS` | 7 | 1 | `GameServer/GSGameDBThread.cpp:6694` |
+| `P_GUnitPlayInfo_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:961` |
+| `P_GUnit_CreateCNT_GET` | 1 | 2 | `GameServer/GSGameDBThread.cpp:25158` |
+| `P_GUnit_UPD_UI` | 7 | 1 | `GameServer/GSGameDBThread.cpp:5130` |
+| `P_GUnit_UPD_UnitClass_Admin` | 8 | 2 | `GameServer/GSGameDBThread.cpp:11431` |
+| `P_GUnit_UPT_POST_GP` | 2 | 1 | `GameServer/GSGameDBThread.cpp:21340` |
+| `P_GUnit_UPT_UnitClassChange` | 2 | 1 | `GameServer/GSGameDBThread.cpp:20318` |
+| `P_GUnit_Userinfo_GET` | 1 | 1 | `GameServer/GSGameDBThread.cpp:9011` |
+| `P_GUnit_Userinfo_GET_20131212` | 1 | 1 | `Common/ODBC/StoredProcedure.cpp:23` |
+| `P_GVIPTicket_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3416` |
+| `P_GVIPTicket_SET` | 2 | 1 | `GameServer/GSGameDBThread.cpp:21808` |
+| `P_Gpost_SEL` | 1 | 1 | `GameServer/GSGameDBThread.cpp:13933` |
+| `P_Gpost_Wedding_INT` | 2 | 3 | `GameServer/GSGameDBThread.cpp:22807` |
+| `P_LAccusationLog_INT` | 5 | 1 | `CenterServer/CnLogDBThread.cpp:2556` |
+| `P_LApointLog_INS` | 7 | 1 | `GameServer/GSLogDBThread.cpp:6503` |
+| `P_LArenaUIDCreate_SEL` | 1 | 1 | `CenterServer/CnLogDBThread.cpp:1947` |
+| `P_LBossFieldLog_INS` | 6 | 1 | `CenterServer/CnLogDBThread.cpp:2743` |
+| `P_LBossFieldLog_Unit_INS` | 12 | 1 | `CenterServer/CnLogDBThread.cpp:2779` |
+| `P_LCenterProxy_By_ServerUID_SEL` | 2 | 1 | `CenterServer/CnLogDBThread.cpp:369` |
+| `P_LCenterProxy_SEL` | 1 | 1 | `GameServer/GSLogDBThread.cpp:975` |
+| `P_LChangePetLog_INS` | 4 | 1 | `GameServer/GSLogDBThread.cpp:7778` |
+| `P_LChannelList_By_ServerUID_SEL` | 2 | 1 | `GameServer/GSLogDBThread.cpp:1080` |
+| `P_LChannelList_SEL` | 1 | 4 | `ChannelServer/ChannelLogDBThread.cpp:321` |
+| `P_LChannelReward_SEL` | 2 | 4 | `ChannelServer/ChannelLogDBThread.cpp:356` |
+| `P_LCharLvUp_SET` | 4 | 1 | `GameServer/GSLogDBThread.cpp:1402` |
+| `P_LCharacterLog_INS` | 17 | 1 | `GameServer/GSLogDBThread.cpp:5146` |
+| `P_LChargeCashITem_INS` | 7 | 1 | `GameServer/GSLogDBThread.cpp:6258` |
+| `P_LComebackUserLog_INS` | 9 | 1 | `GameServer/GSLogDBThread.cpp:6294` |
+| `P_LConnectLog_INS` | 16 | 1 | `GameServer/GSLogDBThread.cpp:595` |
+| `P_LCoupleSystemLog_INT` | 6 | 2 | `CenterServer/CnLogDBThread.cpp:2597` |
+| `P_LDefense_Crystal_SEL` | 2 | 1 | `GlobalServer/GlobalLogDBThread.cpp:470` |
+| `P_LDefense_Crystal_SET` | 4 | 1 | `GlobalServer/GlobalLogDBThread.cpp:434` |
+| `P_LDisconnectReason_INS` | 41 | 1 | `GameServer/GSLogDBThread.cpp:3130` |
+| `P_LDisconnectReason_New_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:3335` |
+| `P_LDisconnectUserFSM_INS` | 12 | 1 | `GameServer/GSLogDBThread.cpp:3031` |
+| `P_LDungeonLeaveLog_INS` | 5 | 1 | `CenterServer/CnLogDBThread.cpp:2392` |
+| `P_LDungeonLog_INS` | 51 | 1 | `CenterServer/CnLogDBThread.cpp:1243` |
+| `P_LDungeonTimeHackUser_INS` | 3 | 1 | `CenterServer/CnLogDBThread.cpp:1715` |
+| `P_LEnchantLog_INS` | 9 | 1 | `GameServer/GSLogDBThread.cpp:6392` |
+| `P_LEvent_GlobalMission_SEL` | 0 | 1 | `GlobalServer/GlobalLogDBThread.cpp:1052` |
+| `P_LEvent_GlobalMission_UPD` | 2 | 1 | `GlobalServer/GlobalLogDBThread.cpp:1020` |
+| `P_LEvent_RandomEnchant_SEL` | 0 | 1 | `GlobalServer/GlobalLogDBThread.cpp:733` |
+| `P_LEvent_RandomEnchant_UPD` | 3 | 1 | `GlobalServer/GlobalLogDBThread.cpp:793` |
+| `P_LExchangeLimitInfo_GET` | 0 | 1 | `GlobalServer/GlobalLogDBThread.cpp:841` |
+| `P_LExchangeLimitItem_GET` | 1 | 1 | `GlobalServer/GlobalLogDBThread.cpp:887` |
+| `P_LExchangeLimitLog_DEL` | 1 | 1 | `GlobalServer/GlobalLogDBThread.cpp:988` |
+| `P_LExchangeLimitLog_INT` | 4 | 1 | `GlobalServer/GlobalLogDBThread.cpp:947` |
+| `P_LExchangeLog_INS` | 8 | 1 | `GameServer/GSLogDBThread.cpp:7208` |
+| `P_LExitLog_INS` | 11 | 1 | `GameServer/GSLogDBThread.cpp:6985` |
+| `P_LFieldLog_INS` | 15 | 1 | `CenterServer/CnLogDBThread.cpp:2239` |
+| `P_LGlobalProxy_SEL` | 1 | 1 | `GameServer/GSLogDBThread.cpp:1174` |
+| `P_LHackProcessList_SEL` | 1 | 2 | `ChannelServer/ChannelLogDBThread.cpp:546` |
+| `P_LHenirHackUserLog_INS` | 5 | 1 | `CenterServer/CnLogDBThread.cpp:2669` |
+| `P_LItemLog_INS` | 28 | 1 | `GameServer/GSLogDBThread.cpp:5475` |
+| `P_LItemTradeError_INT` | 3 | 1 | `GameServer/GSLogDBThread.cpp:6220` |
+| `P_LKomFileLog_INT` | 2 | 1 | `GameServer/GSLogDBThread.cpp:7660` |
+| `P_LLoginProxy_By_ServerUID_SEL` | 2 | 1 | `LoginServer/LoginLogDBThread.cpp:247` |
+| `P_LLoginProxy_SEL` | 1 | 1 | `GameServer/GSLogDBThread.cpp:1032` |
+| `P_LModuleTable_INS` | 5 | 1 | `LoginServer/LoginLogDBThread.cpp:1323` |
+| `P_LModuleTable_SEL` | 1 | 1 | `LoginServer/LoginLogDBThread.cpp:1231` |
+| `P_LModuleTable_UPD` | 3 | 1 | `LoginServer/LoginLogDBThread.cpp:1379` |
+| `P_LP2P_RelayLog_INS` | 7 | 1 | `CenterServer/CnLogDBThread.cpp:2131` |
+| `P_LPost_TradeMonitor_INS` | 4 | 1 | `GameServer/GSLogDBThread.cpp:5376` |
+| `P_LProductList_INS` | 6 | 1 | `GameServer/GSLogDBThread.cpp:5319` |
+| `P_LSecurityTypeLog_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:6125` |
+| `P_LServerList_By_ServerSetID_SEL` | 1 | 1 | `ChannelServer/ChannelLogDBThread.cpp:856` |
+| `P_LServerList_CCU_SEL` | 1 | 1 | `GameServer/GSLogDBThread.cpp:1231` |
+| `P_LServerList_CCU_UPD` | 6 | 2 | `GameServer/GSLogDBThread.cpp:470` |
+| `P_LServerList_SEL` | 1 | 1 | `GameServer/GSLogDBThread.cpp:505` |
+| `P_LServerList_UPD` | 2 | 11 | `CenterServer/CnLogDBThread.cpp:438` |
+| `P_LServerList_Verify_Connect_SEL` | 5 | 3 | `CenterServer/CnLogDBThread.cpp:497` |
+| `P_LServerList_Verify_On_SEL` | 3 | 5 | `CenterServer/CnLogDBThread.cpp:291` |
+| `P_LServerSimLayerTickLog_INS` | 6 | 5 | `CenterServer/CnLogDBThread.cpp:2438` |
+| `P_LServer_CnProxy_Packet_Count_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:6638` |
+| `P_LServer_ErrorLog_INS` | 6 | 5 | `CenterServer/CnLogDBThread.cpp:2489` |
+| `P_LServer_GSUser_Packet_Latency_INS` | 7 | 1 | `GameServer/GSLogDBThread.cpp:6559` |
+| `P_LSkillPageExpandLog_INT` | 6 | 1 | `GameServer/GSLogDBThread.cpp:7749` |
+| `P_LSquareTable_SEL` | 2 | 1 | `CenterServer/CnLogDBThread.cpp:411` |
+| `P_LToolServerList_SEL` | 1 | 1 | `ChannelServer/ChannelLogDBThread.cpp:579` |
+| `P_LTradeBank_INT` | 7 | 1 | `GameServer/GSLogDBThread.cpp:6177` |
+| `P_LTrade_INS` | 8 | 1 | `CenterServer/CnLogDBThread.cpp:664` |
+| `P_LUnitPVPLog_INS` | 27 | 1 | `CenterServer/CnLogDBThread.cpp:1976` |
+| `P_LUnitStatistics_SET` | 67 | 1 | `GameServer/GSLogDBThread.cpp:1674` |
+| `P_LUnlimitUnitClassChangeLog_INS` | 3 | 1 | `GameServer/GSLogDBThread.cpp:7897` |
+| `P_MChatOption_GET` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:2738` |
+| `P_MChatOption_INT` | 3 | 1 | `GameServer/GSAccountDBThread.cpp:2707` |
+| `P_MEvent_ExchangeQuantity_UPT` | 3 | 1 | `GameServer/GSAccountDBThread.cpp:3446` |
+| `P_MPenalty_GET` | 0 | 1 | `GlobalServer/GlobalAccountDBThread.cpp:136` |
+| `P_MQuests_Complete_GET` | 1 | 2 | `GameServer/GSAccountDBThread.cpp:821` |
+| `P_MQuests_Complete_INT` | 4 | 1 | `GameServer/GSAccountDBThread.cpp:3280` |
+| `P_MQuests_GET` | 1 | 2 | `GameServer/GSAccountDBThread.cpp:866` |
+| `P_MQuests_INS_UPT` | 8 | 2 | `GameServer/GSAccountDBThread.cpp:3208` |
+| `P_MQuests_Repeat_GET` | 1 | 2 | `GameServer/GSAccountDBThread.cpp:842` |
+| `P_MQuests_Repeat_INT` | 4 | 1 | `GameServer/GSAccountDBThread.cpp:3264` |
+| `P_MUserKeyBoard_GET` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:2647` |
+| `P_MUserKeyBoard_INT` | 3 | 1 | `GameServer/GSAccountDBThread.cpp:2606` |
+| `P_QueryStats_INS` | 8 | 5 | `CenterServer/CnLogDBThread.cpp:26` |
+| `P_Rank_SpaceTime_Day_DEL` | 1 | 2 | `LoginServer/LoginLogDBThread.cpp:707` |
+| `P_Rank_SpaceTime_Day_INS` | 10 | 1 | `LoginServer/LoginLogDBThread.cpp:892` |
+| `P_Rank_SpaceTime_Day_SEL` | 1 | 1 | `LoginServer/LoginLogDBThread.cpp:519` |
+| `P_Rank_SpaceTime_Month_DEL` | 1 | 2 | `LoginServer/LoginLogDBThread.cpp:743` |
+| `P_Rank_SpaceTime_Month_INS` | 10 | 1 | `LoginServer/LoginLogDBThread.cpp:984` |
+| `P_Rank_SpaceTime_Month_SEL` | 1 | 1 | `LoginServer/LoginLogDBThread.cpp:607` |
+| `P_Rank_SpaceTime_Week_DEL` | 1 | 2 | `LoginServer/LoginLogDBThread.cpp:725` |
+| `P_Rank_SpaceTime_Week_INS` | 10 | 1 | `LoginServer/LoginLogDBThread.cpp:938` |
+| `P_Rank_SpaceTime_Week_SEL` | 1 | 1 | `LoginServer/LoginLogDBThread.cpp:563` |
+| `P_ReleaseTick_SEL` | 1 | 8 | `CenterServer/CnLogDBThread.cpp:1032` |
+| `P_ResurrectionStoneLog_INS` | 4 | 1 | `GameServer/GSLogDBThread.cpp:3444` |
+| `P_STrade_INS` | 9 | 1 | `CenterServer/CnLogDBThread.cpp:710` |
+| `P_StatCCUMinuteGuestUser_INS` | 4 | 2 | `LoginServer/LoginLogDBThread.cpp:450` |
+| `P_StatCCUMinute_INS` | 4 | 1 | `LoginServer/LoginLogDBThread.cpp:1109` |
+| `P_StatCCUMinute_Nowtime_SEL` | 3 | 1 | `ChannelServer/ChannelLogDBThread.cpp:445` |
+| `P_StatCCUMinute_SEL` | 3 | 1 | `ChannelServer/ChannelLogDBThread.cpp:433` |
+| `P_StatCCUMinute_Today_SEL` | 2 | 1 | `ChannelServer/ChannelLogDBThread.cpp:411` |
+| `P_StatCCUMinute_Yesterday_SEL` | 2 | 1 | `ChannelServer/ChannelLogDBThread.cpp:422` |
+| `P_StatsAbnormalReason_SEL` | 4 | 1 | `GameServer/GSLogDBThread.cpp:4767` |
+| `P_StatsAbusingLog_INS` | 14 | 1 | `CenterServer/CnLogDBThread.cpp:929` |
+| `P_StatsAllSkillDelete_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4648` |
+| `P_StatsAttrib_AttachLog_INS` | 10 | 1 | `GameServer/GSLogDBThread.cpp:5086` |
+| `P_StatsCSPLog_INS` | 6 | 1 | `GameServer/GSLogDBThread.cpp:4688` |
+| `P_StatsCashLog_INS` | 7 | 1 | `GameServer/GSLogDBThread.cpp:3515` |
+| `P_StatsCharmItemLog_Direct_INS` | 6 | 1 | `GameServer/GSLogDBThread.cpp:4492` |
+| `P_StatsCharmItemLog_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4538` |
+| `P_StatsDecomposition_INS` | 4 | 1 | `GameServer/GSLogDBThread.cpp:4144` |
+| `P_StatsEnchantLog_INS` | 7 | 1 | `GameServer/GSLogDBThread.cpp:4045` |
+| `P_StatsFieldBossKill_INS` | 3 | 1 | `CenterServer/CnLogDBThread.cpp:2716` |
+| `P_StatsFieldBossSpawn_INS` | 2 | 1 | `CenterServer/CnLogDBThread.cpp:2692` |
+| `P_StatsGetItemLog_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4001` |
+| `P_StatsItemBreak_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4186` |
+| `P_StatsItemResurrection_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4449` |
+| `P_StatsJackPot_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:3478` |
+| `P_StatsLoginLOG_INS` | 4 | 1 | `ChannelServer/ChannelLogDBThread.cpp:890` |
+| `P_StatsMegaphone_INS` | 3 | 1 | `GameServer/GSLogDBThread.cpp:4731` |
+| `P_StatsMoneyLog_INS` | 6 | 1 | `GameServer/GSLogDBThread.cpp:4094` |
+| `P_StatsMoneySupply_INS` | 34 | 1 | `GameServer/GSLogDBThread.cpp:2619` |
+| `P_StatsNickNameChange_INS` | 3 | 1 | `GameServer/GSLogDBThread.cpp:4581` |
+| `P_StatsNickNameRestore_INS` | 3 | 1 | `GameServer/GSLogDBThread.cpp:4614` |
+| `P_StatsQuestInfo_SET` | 8 | 1 | `GameServer/GSLogDBThread.cpp:2864` |
+| `P_StatsSealLog_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4792` |
+| `P_StatsSpiritLog_INS` | 5 | 1 | `GameServer/GSLogDBThread.cpp:4927` |
+| `P_StatsStoneCnt_SET` | 3 | 1 | `CenterServer/CnLogDBThread.cpp:815` |
+| `P_StatsTimeSpaceTop100_INS` | 4 | 1 | `CenterServer/CnLogDBThread.cpp:1204` |
+| `P_StatsVsMap_SET` | 3 | 1 | `GameServer/GSLogDBThread.cpp:706` |
+| `P_UnitStatistics_Delete_SET` | 2 | 1 | `GameServer/GSLogDBThread.cpp:3382` |
+| `P_UnitStatistics_UnitClass_UPD` | 3 | 1 | `GameServer/GSLogDBThread.cpp:3414` |
+| `P_statsEnchantAid_INS` | 7 | 1 | `GameServer/GSLogDBThread.cpp:4371` |
+| `P_statsHackUser_INS` | 3 | 1 | `GameServer/GSLogDBThread.cpp:4834` |
+| `get_useruid_by_userid` | 1 | 1 | `Common/ODBC/StoredProcedure.cpp:298` |
+| `gup_change_nickname` | 2 | 1 | `GameServer/GSGameDBThread.cpp:15969` |
+| `gup_check_nickname` | 1 | 4 | `GameServer/GSGameDBThread.cpp:12554` |
+| `gup_create_guild` | 4 | 1 | `LoginServer/LoginGameDBThread.cpp:2655` |
+| `gup_create_guild_check` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:2592` |
+| `gup_create_guild_member` | 3 | 2 | `GameServer/GSGameDBThread.cpp:17256` |
+| `gup_create_pet` | 9 | 1 | `GameServer/GSGameDBThread.cpp:18842` |
+| `gup_create_unit_set_promotion` | 1 | 2 | `GameServer/GSGameDBThread.cpp:9706` |
+| `gup_delete_all_guild_skill` | 3 | 1 | `GameServer/GSGameDBThread.cpp:18366` |
+| `gup_delete_guild` | 2 | 1 | `GameServer/GSGameDBThread.cpp:17829` |
+| `gup_delete_guild_bbs` | 1 | 3 | `LoginServer/LoginGameDBThread.cpp:1138` |
+| `gup_delete_guild_bbs_join` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:192` |
+| `gup_delete_guild_member` | 2 | 3 | `GameServer/GSGameDBThread.cpp:10053` |
+| `gup_friend_accept` | 5 | 1 | `GameServer/GSGameDBThread.cpp:16558` |
+| `gup_friend_block_unblock` | 4 | 2 | `GameServer/GSGameDBThread.cpp:16633` |
+| `gup_friend_delete` | 2 | 2 | `GameServer/GSGameDBThread.cpp:16596` |
+| `gup_friend_get_group_list` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2768` |
+| `gup_friend_get_list` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2749` |
+| `gup_friend_get_message` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2785` |
+| `gup_friend_group_delete` | 2 | 1 | `GameServer/GSGameDBThread.cpp:16846` |
+| `gup_friend_group_make` | 3 | 1 | `GameServer/GSGameDBThread.cpp:16779` |
+| `gup_friend_group_rename` | 3 | 1 | `GameServer/GSGameDBThread.cpp:16813` |
+| `gup_friend_move` | 3 | 1 | `GameServer/GSGameDBThread.cpp:16745` |
+| `gup_friend_request` | 5 | 1 | `GameServer/GSGameDBThread.cpp:16488` |
+| `gup_friend_send_message` | 4 | 1 | `GameServer/GSGameDBThread.cpp:16876` |
+| `gup_get_Character_Count` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3066` |
+| `gup_get_PShop_info` | 0 | 1 | `LoginServer/LoginGameDBThread.cpp:1574` |
+| `gup_get_cash_skill_point_info` | 1 | 1 | `GameServer/GSGameDBThread.cpp:1999` |
+| `gup_get_guild_bbs_join_list` | 0 | 1 | `LoginServer/LoginGameDBThread.cpp:1035` |
+| `gup_get_guild_bbs_list` | 0 | 1 | `LoginServer/LoginGameDBThread.cpp:1010` |
+| `gup_get_guild_info` | 1 | 4 | `GameServer/GSGameDBThread.cpp:17908` |
+| `gup_get_guild_member_grade` | 1 | 3 | `Common/ODBC/StoredProcedure.cpp:327` |
+| `gup_get_guild_member_info` | 1 | 1 | `LoginServer/LoginGameDBThread.cpp:417` |
+| `gup_get_guild_skill_list_new` | 1 | 2 | `LoginServer/LoginGameDBThread.cpp:477` |
+| `gup_get_guild_skill_point_info` | 1 | 2 | `LoginServer/LoginGameDBThread.cpp:450` |
+| `gup_get_henir_reward_cnt` | 2 | 1 | `GameServer/GSGameDBThread.cpp:3267` |
+| `gup_get_item_list_pet` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3652` |
+| `gup_get_item_list_seal` | 1 | 1 | `GameServer/GSGameDBThread.cpp:3717` |
+| `gup_get_my_guild_info` | 1 | 4 | `GameServer/GSGameDBThread.cpp:2864` |
+| `gup_get_nickname` | 1 | 1 | `GameServer/GSGameDBThread.cpp:18599` |
+| `gup_get_note` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2406` |
+| `gup_get_notecnt` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2386` |
+| `gup_get_pet_list` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2916` |
+| `gup_get_rank_exp` | 0 | 1 | `LoginServer/LoginGameDBThread.cpp:249` |
+| `gup_get_rank_myrecord` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2806` |
+| `gup_get_rank_vs` | 0 | 1 | `LoginServer/LoginGameDBThread.cpp:272` |
+| `gup_get_recommend_list_me` | 1 | 1 | `GameServer/GSGameDBThread.cpp:18632` |
+| `gup_get_remaintime` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2700` |
+| `gup_get_resurrection_stone_autopay` | 1 | 1 | `GameServer/GSGameDBThread.cpp:1624` |
+| `gup_get_select_unit` | 1 | 1 | `GameServer/GSGameDBThread.cpp:19626` |
+| `gup_get_unit_lastpoint` | 1 | 1 | `GameServer/GSGameDBThread.cpp:1172` |
+| `gup_get_unit_name` | 1 | 1 | `GameServer/GSGameDBThread.cpp:23194` |
+| `gup_get_unitclass_by_unituid` | 1 | 2 | `GameServer/GSGameDBThread.cpp:10499` |
+| `gup_get_unitclass_level` | 1 | 1 | `GameServer/GSGameDBThread.cpp:15470` |
+| `gup_get_unsealed_skill_info` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2030` |
+| `gup_insert_Title` | 3 | 2 | `GameServer/GSGameDBThread.cpp:15722` |
+| `gup_insert_cash_skill_point_info` | 3 | 1 | `GameServer/GSGameDBThread.cpp:16055` |
+| `gup_insert_guild_bbs` | 3 | 2 | `LoginServer/LoginGameDBThread.cpp:1162` |
+| `gup_insert_guild_bbs_join` | 3 | 1 | `LoginServer/LoginGameDBThread.cpp:1289` |
+| `gup_insert_guild_cash_skill_point_info` | 3 | 1 | `LoginServer/LoginGameDBThread.cpp:791` |
+| `gup_insert_note` | 3 | 1 | `GameServer/GSGameDBThread.cpp:18770` |
+| `gup_insert_notecnt` | 2 | 1 | `GameServer/GSGameDBThread.cpp:18735` |
+| `gup_insert_patchitem` | 1 | 1 | `GameServer/GSGameDBThread.cpp:16904` |
+| `gup_insert_querystats` | 7 | 5 | `CenterServer/CnGameDBThread.cpp:26` |
+| `gup_insert_rank_myrecord` | 6 | 1 | `GameServer/GSGameDBThread.cpp:6271` |
+| `gup_insert_unsealed_skill` | 2 | 4 | `GameServer/GSGameDBThread.cpp:11606` |
+| `gup_insert_xmas_event` | 2 | 1 | `GameServer/GSGameDBThread.cpp:18477` |
+| `gup_restore_nickname` | 2 | 2 | `GameServer/GSGameDBThread.cpp:12599` |
+| `gup_select_event_account_acc` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2722` |
+| `gup_select_event_account_nor` | 1 | 1 | `GameServer/GSGameDBThread.cpp:2676` |
+| `gup_select_unit_new` | 2 | 1 | `GameServer/GSGameDBThread.cpp:678` |
+| `gup_update_Character_Count` | 3 | 1 | `GameServer/GSGameDBThread.cpp:6543` |
+| `gup_update_PShop_info_IsPShopOpen` | 2 | 2 | `LoginServer/LoginGameDBThread.cpp:1762` |
+| `gup_update_PShop_info_On_Off` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:2304` |
+| `gup_update_PShop_info_PShopName` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:1896` |
+| `gup_update_PShopinfo` | 5 | 1 | `LoginServer/LoginGameDBThread.cpp:1802` |
+| `gup_update_cash_skill_period` | 2 | 1 | `GameServer/GSGameDBThread.cpp:16040` |
+| `gup_update_cash_skill_point_info` | 2 | 3 | `GameServer/GSGameDBThread.cpp:11067` |
+| `gup_update_event_account_nor` | 3 | 2 | `GameServer/GSGameDBThread.cpp:15236` |
+| `gup_update_guild_cash_skill_period` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:750` |
+| `gup_update_guild_cash_skill_point_info` | 3 | 3 | `GameServer/GSGameDBThread.cpp:18238` |
+| `gup_update_guild_exp` | 3 | 1 | `GameServer/GSGameDBThread.cpp:18099` |
+| `gup_update_guild_lastdate` | 2 | 1 | `GameServer/GSGameDBThread.cpp:6328` |
+| `gup_update_guild_level` | 2 | 1 | `LoginServer/LoginGameDBThread.cpp:524` |
+| `gup_update_guild_master` | 5 | 1 | `GameServer/GSGameDBThread.cpp:17325` |
+| `gup_update_guild_maxno` | 2 | 1 | `GameServer/GSGameDBThread.cpp:17959` |
+| `gup_update_guild_member_exp` | 3 | 3 | `GameServer/GSGameDBThread.cpp:6360` |
+| `gup_update_guild_member_grade` | 3 | 1 | `GameServer/GSGameDBThread.cpp:17367` |
+| `gup_update_guild_member_message` | 3 | 1 | `GameServer/GSGameDBThread.cpp:17748` |
+| `gup_update_guild_message` | 3 | 1 | `GameServer/GSGameDBThread.cpp:17446` |
+| `gup_update_guild_skill_info_new` | 4 | 3 | `GameServer/GSGameDBThread.cpp:18194` |
+| `gup_update_guild_skill_point` | 2 | 6 | `GameServer/GSGameDBThread.cpp:18279` |
+| `gup_update_henir_reward_cnt` | 4 | 1 | `GameServer/GSGameDBThread.cpp:6596` |
+| `gup_update_item_period` | 3 | 1 | `GameServer/GSGameDBThread.cpp:19211` |
+| `gup_update_item_position_pet` | 5 | 1 | `GameServer/GSGameDBThread.cpp:4905` |
+| `gup_update_item_seal` | 2 | 6 | `CenterServer/CnGameDBThread.cpp:172` |
+| `gup_update_pet_call` | 2 | 2 | `GameServer/GSGameDBThread.cpp:19037` |
+| `gup_update_pet_info` | 9 | 1 | `GameServer/GSGameDBThread.cpp:6487` |
+| `gup_update_remaintime` | 3 | 2 | `GameServer/GSGameDBThread.cpp:6436` |
+| `gup_update_remaintime_account` | 3 | 1 | `GameServer/GSGameDBThread.cpp:6410` |
+| `gup_update_resurrection_stone_autopay` | 2 | 1 | `GameServer/GSGameDBThread.cpp:5531` |
+| `gup_update_title` | 3 | 2 | `GameServer/GSGameDBThread.cpp:15704` |
+| `gup_update_unit_lastpoint` | 2 | 1 | `GameServer/GSGameDBThread.cpp:5466` |
+| `gup_update_ussize` | 3 | 1 | `GameServer/GSGameDBThread.cpp:15162` |
+| `lup_get_LGlobalProxy` | 1 | 1 | `GlobalServer/GlobalLogDBThread.cpp:256` |
+| `lup_insert_catch_hackuser_info` | 3 | 1 | `GameServer/GSLogDBThread.cpp:7182` |
+| `lup_insert_inventory_ED_log` | 7 | 1 | `GameServer/GSLogDBThread.cpp:7708` |
+| `lup_insert_pirate_EventInfo` | 5 | 1 | `GlobalServer/GlobalLogDBThread.cpp:1107` |
+| `lup_insert_store_log` | 8 | 1 | `LoginServer/LoginLogDBThread.cpp:1530` |
+| `lup_update_stone_cnt` | 2 | 1 | `GameServer/GSLogDBThread.cpp:7113` |
+| `mup_auth_global_user` | 1 | 2 | `ChannelServer/ChannelAccountDBThread.cpp:141` |
+| `mup_auth_user` | 5 | 2 | `LoginServer/LoginAccountDBThread.cpp:288` |
+| `mup_create_Comebackuser_info` | 4 | 1 | `GameServer/GSAccountDBThread.cpp:2024` |
+| `mup_create_global_user` | 8 | 1 | `ChannelServer/ChannelAccountDBThread.cpp:196` |
+| `mup_create_nx_user` | 8 | 1 | `LoginServer/LoginAccountDBThread.cpp:397` |
+| `mup_create_second_pw` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:1801` |
+| `mup_create_user` | 4 | 1 | `LoginServer/LoginAccountDBThread.cpp:144` |
+| `mup_delete_second_pw` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:1830` |
+| `mup_get_Comebackuser_info` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:1377` |
+| `mup_get_MessengerSN` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:279` |
+| `mup_get_TradeBlock_user` | 0 | 1 | `LoginServer/LoginAccountDBThread.cpp:1243` |
+| `mup_get_UserUID_Count` | 1 | 2 | `LoginServer/LoginAccountDBThread.cpp:632` |
+| `mup_get_add` | 0 | 2 | `ChannelServer/ChannelAccountDBThread.cpp:756` |
+| `mup_get_authority_list` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:586` |
+| `mup_get_comeback_logout` | 1 | 2 | `GameServer/GSAccountDBThread.cpp:1417` |
+| `mup_get_rejected_user` | 0 | 1 | `LoginServer/LoginAccountDBThread.cpp:1221` |
+| `mup_get_release_tick` | 0 | 2 | `ChannelServer/ChannelAccountDBThread.cpp:714` |
+| `mup_get_second_pw_Info` | 1 | 3 | `GameServer/GSAccountDBThread.cpp:1297` |
+| `mup_insert_MessengerSN` | 3 | 3 | `GameServer/GSAccountDBThread.cpp:636` |
+| `mup_insert_TradeBlock_user` | 2 | 1 | `LoginServer/LoginAccountDBThread.cpp:1363` |
+| `mup_insert_comeback_logout` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:2083` |
+| `mup_insert_hackerlist` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:1196` |
+| `mup_insert_hacking_user` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:1254` |
+| `mup_insert_querystats` | 7 | 4 | `ChannelServer/ChannelAccountDBThread.cpp:32` |
+| `mup_insert_rejected_user` | 2 | 1 | `LoginServer/LoginAccountDBThread.cpp:1326` |
+| `mup_insert_user_play_time_all` | 17 | 1 | `GameServer/GSAccountDBThread.cpp:341` |
+| `mup_login_mornitor_user` | 2 | 1 | `ChannelServer/ChannelAccountDBThread.cpp:644` |
+| `mup_set_play_guide` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:511` |
+| `mup_set_user_authority` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:548` |
+| `mup_update_Comebackuser_finish` | 1 | 2 | `GameServer/GSAccountDBThread.cpp:1456` |
+| `mup_update_UserUID_Count` | 3 | 1 | `LoginServer/LoginAccountDBThread.cpp:1146` |
+| `mup_update_hackerlist` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:1166` |
+| `mup_update_islogin` | 2 | 1 | `LoginServer/LoginAccountDBThread.cpp:1123` |
+| `mup_update_isrecommend` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:1139` |
+| `mup_update_login_time` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:483` |
+| `mup_update_second_pw` | 3 | 1 | `GameServer/GSAccountDBThread.cpp:1858` |
+| `mup_update_second_pw_authfailed` | 1 | 1 | `GameServer/GSAccountDBThread.cpp:1761` |
+| `mup_update_second_pw_authsuccess` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:1733` |
+| `mup_update_securitytype` | 2 | 1 | `GameServer/GSAccountDBThread.cpp:1888` |
+| `mup_update_user_otp` | 2 | 4 | `ChannelServer/ChannelAccountDBThread.cpp:254` |
+| `mup_verify_user_otp` | 2 | 3 | `ChannelServer/ChannelAccountDBThread.cpp:416` |
+| `spCoupenItemList` | 0 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:191` |
+| `sp_ConvertCenter_Exchange` | 5 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:117` |
+| `sp_KOG_AddSuspend` | 6 | 1 | `Common/OnlyGlobal/AuthAndBilling/TW/GSGASHBillingThread.cpp:281` |
+| `temp_get_info` | 1 | 1 | `Common/DBConnectionManager.cpp:302` |
+
+⇒ **這張表就是「要從資料庫匯出哪些 SP」的清單**（§3.9.6 的前置作業）。
+⇒ arity 可以直接對照匯出結果驗證：若匯出的 SP 參數個數與本表不符，
+  表示匯出的版本與這份原始碼不是同一版。
+
+#### 仍然無法回答的部分（維持 §3.10.7 的結論）
+
+| 項目 | 狀態 |
+|---|---|
+| SP 的**內部邏輯**（SELECT/INSERT/UPDATE 敘述） | ❌ 原始碼內完全沒有 |
+| 輸出欄位**名稱** | ❌ |
+| OUTPUT 參數的**資料型別** | ❌ |
+| 上面 3 項的取得方式 | 只能從執行中的 SQL Server 匯出（`§3.9.6`、`11_audit.md` §4） |
+
+⇒ **(f) 能做的到此為止。** 反推得到的是「呼叫契約」，不是「SP 本體」。
+差別在於：知道契約可以**驗證匯出是否正確**、可以**先寫出呼叫端的新實作**，
+但不能**取代**匯出這個動作。
+
+
 ### 3.11 交易邊界：**根本不在客戶端**
 
 這一節只有一個結論，但它決定 §4 之後所有設計：

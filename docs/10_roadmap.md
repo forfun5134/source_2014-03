@@ -901,9 +901,10 @@ test('data042.kom header', async () => {
 | 無路徑訊息的 guard 巨集 | **133 個**（`//#define` 68 / `#undef` 25 / 僅他國 36 / 未知 4） | `03_packets.md` §8.1.7.2 |
 | 影響最大的單次關閉 | `SERV_LOCAL_RANKING_SYSTEM`（**47 個 EventID**，2013-03-28 三項功能同日關閉） | `03_packets.md` §8.1.7.1 |
 | `KGSUser` 七個工單的 EventID 清單 | **1,084 條**（P0 252 / P1 195 / P2 110 / P3 172 / P4 103 / P5 185 / PX 67） | `07_server.md` §5A.4.3 |
+| `_CASE` 型別改綁 | **410 / 427 站點**（struct 374 / 純量 31 / STL 5） | `03_packets.md` §8.1.5.2 |
+| 無定義 SP 的呼叫契約 | **430 個名字**（`P_` 251）；arity 分佈已反推 | `08_database.md` §3.10.8 |
 | 對帳式 −91 的拆解 | 75（`GSUserParty.h` 不編譯）+ **16**（`#ifdef/#else` 互斥分支，非 bug） | `07_server.md` §5A.4.3 |
 | 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
-| `_CASE` 型別改綁 | **410 / 427 站點**（327 個事件；struct 374、純量 31、STL 5） | `03_packets.md` §8.1.5.2 |
 | 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |
 | 封包 `typedef` 別名訊息 | **415**（`KPacketOK` 佔 142） | `03_packets.md` §8.2 |
 | `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（活，`KncWX2Server/`） | `03_packets.md` §8.4.3 |
