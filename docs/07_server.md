@@ -562,76 +562,398 @@ protected:
 
 （完整路由表見 `03_packets.md` §3；此處只列與伺服器結構相關的部分。）
 
-### 5.1 `PC_*`（程序代號）
+### 5.1 三層位元編碼：`PI = SC | PC | (ST)`
+
+路由位址不是「一個列舉」，而是 **三個遮罩疊起來的 32-bit 值**。
+權威檔：`KncWX2Server/Common/KncSend.h`（`#define` + `enum ePerformerID`）。
 
 ```
-PC_PROXY        0x01    各種 Proxy 連線
-PC_USER         0x02    使用者連線
-PC_CHARACTER    0x03    角色
-PC_SERVER       0x04    伺服器對伺服器
-PC_ROOM         0x05    房間
-PC_ACCOUNT_DB   0x06    AccountDB
-PC_GAME_DB      0x07    GameDB
-PC_LOG_DB       0x08    LogDB
-PC_SMS_DB       0x09    SMS DB
-PC_NX_WEB       0x0A    Nexon Web API
-PC_NX_AUTH      0x0B    Nexon 認證
-PC_PARTY        0x0C    組隊
-PC_BILLING      0x0D/0x0E
-PC_MATCH        0x0F    配對
-PC_NX_SOAP      0x10    Nexon SOAP
-PC_AUTO_PARTY   0x11
-PC_GAME_DB_2ND  0x12    第二遊戲 DB
-PC_LOG_DB_2ND   0x13
-PC_GMTOOL       0x14
-PC_CHAT_LOG     0x15
-PC_KOG_BILLING  0x51-56
-PC_AS_OTP       0x71    Asiasoft OTP
-PC_GIANT        0x83-87  中國巨人網路
-PC_ID_PCBANG    0x90    印尼網咖
-PC_EVENT_DB     0x91
-PC_SCRIPT_DB    0x92
-PC_JP_RELAY     0xA0    日本中繼
+  bit  15..12  11..8   7..0
+      [ ST_ ][ SC_ ][ PC_ ]
+      0xF000 0x0F00 0x00FF
 ```
 
-### 5.2 `SC_*`（伺服器類別）
+| 遮罩 | 常數 | 值 | 成員數 | 取得函式（`KncSend.cpp:11-35`） |
+|---|---|---|---|---|
+| `PC_MASK_BIT` | `PC_*` | `0x0FF` | **37**（另有 `PC_MASK_BIT` 本身） | `GetPerformerClass()` |
+| `SC_MASK_BIT` | `SC_*` | `0xF00` | **8** | `GetServerClass()` |
+| `ST_MASK_BIT` | `ST_*` | `0xF000` | **2** | `GetSendType()` |
+
+`SC_SIMULATION`(0x600) 有定義但**沒有任何 `PI_*` 用到它**。
+
+#### 5.1.1 `PC_*`（performer 類別，完整 37 個 + 1 個遮罩）
+
+| 值 | 常數 | 用途 | TWHK 是否啟用 |
+|---|---|---|---|
+| 0x01 | `PC_PROXY` | 各種 Proxy 連線 | ✅ |
+| 0x02 | `PC_USER` | 使用者連線 | ✅ |
+| 0x03 | `PC_CHARACTER` | 角色 | ✅ |
+| 0x04 | `PC_SERVER` | 伺服器對伺服器 | ✅ |
+| 0x05 | `PC_ROOM` | 房間 | ✅ |
+| 0x06 | `PC_ACCOUNT_DB` | AccountDB | ✅ |
+| 0x07 | `PC_GAME_DB` | GameDB | ✅ |
+| 0x08 | `PC_LOG_DB` | LogDB | ✅ |
+| 0x09 | `PC_SMS_DB` | SMS DB | ✅ `KGSSMSDBThread` / `KCnSMSDBThread`（`GameServer.cpp:445` `DC_SMS`） |
+| 0x0A | `PC_NX_WEB_DB` | Nexon Web 點數 | ❌ `SERV_WEB_POINT_EVENT` 在 `ServerDefine.h:2970` 是 **`//#define`** ⇒ `KGSNXWebDBThread` 不編譯 |
+| 0x0B | `PC_NX_AUTH` | Nexon 認證 | ❌ `KNexonAuthManager` 綁了但 `ProcessEvent` 無分派（見 §5A.5） |
+| 0x0C | `PC_PARTY` | 組隊 | ✅ |
+| 0x0D | `PC_NX_BILLING` | Nexon 計費 | ❌ 綁定但 `ProcessEvent` 無分派 |
+| 0x0E | `PC_NX_BILLING_TCP` | Nexon 計費（TCP） | ✅ |
+| 0x0F | `PC_MATCH_MAKING` | 配對 | ✅ |
+| 0x10 | `PC_NX_SOAP` | Nexon SOAP | ❌ 綁定但無分派 |
+| 0x11 | `PC_AUTO_PARTY` | 自動組隊 | ✅ |
+| 0x12 | `PC_GAME_DB_2ND` | 第二 GameDB | ✅ |
+| 0x13 | `PC_LOG_DB_2ND` | 第二 LogDB | ✅ |
+| 0x14 | `PC_NX_GMTOOL_TCP` | GM 工具中介 | ⚠️ 只有 `SetData`，無監聽端 |
+| 0x15 | `PC_CHAT_LOG_DB` | 聊天記錄 DB | ✅ |
+| 0x51-0x56 | `PC_KOG_BILLING_*` / `PC_PUBLISHER_*` | 海外計費／認證 | 依國別（TW 走 `PI_GS_PUBLISHER_BILLING`） |
+| 0x71 | `PC_AS_OTP_THREAD` | Asiasoft OTP | ❌ 非 TW |
+| 0x83-0x87 | `PC_GIANT_*` | 中國巨人網路 | ❌ 非 TW |
+| 0x90 | `PC_ID_PCBANG_AUTH_DB` | 印尼網咖 | ❌ 非 TW |
+| 0x91 | `PC_EVENT_DB` | 活動 DB | ❌ `SERV_ADD_EVENT_DB` 只在 BR/JP 定義（TWHK 無）⇒ `KGSEventDBThread` 不編譯 |
+| 0x92 | `PC_SCRIPT_DB` | 腳本 DB | ❌ `SERV_ADD_SCRIPT_DB` 只在 JP 定義（TWHK 無） |
+| 0xA0 | `PC_JP_RELAY_DB` | 日本中繼 | ❌ 非 TW |
+
+**判定方法**：`CreateDBThread()`（`GameServer/GameServer.cpp:437-500`、`CenterServer/CnServer.cpp:140-170`）
+是唯一建立 DB 執行緒的工廠。它每個 `case KDBLayer::DC_*` 外面都包著 `#ifdef`；
+**國別巨集由 `ServerDefine_TWHK.h` 決定：生效 `#define` 49 個、被註解掉的 `//#define` 25 個**。
+本表的 ✅/❌ 就是照這個 `#ifdef` 鏈求值的結果。
+
+**⚠️ 舊版本此表有多處錯誤**（本輪已修正）：
+`PC_NX_WEB` → 實為 `PC_NX_WEB_DB`；`PC_BILLING` 不存在（實為 `PC_NX_BILLING` / `PC_NX_BILLING_TCP`）；
+`PC_MATCH` → `PC_MATCH_MAKING`；`PC_GMTOOL` → `PC_NX_GMTOOL_TCP`；`PC_CHAT_LOG` → `PC_CHAT_LOG_DB`；
+`PC_AS_OTP` → `PC_AS_OTP_THREAD`；`PC_JP_RELAY` → `PC_JP_RELAY_DB`。
+
+#### 5.1.2 `SC_*` 與 `ST_*`
 
 ```
-SC_CLIENT     0x100
-SC_GAME       0x200
-SC_CENTER     0x300
-SC_CHANNEL    0x400
-SC_LOGIN      0x500
-SC_SIMULATION 0x600
-SC_GLOBAL     0x700
-mask          0xF00
-ST_SAME_SERV_GROUP 0x1000   ← 同一伺服器群組旗標
+SC_CLIENT     0x100     SC_CHANNEL    0x400
+SC_GAME       0x200     SC_LOGIN      0x500
+SC_CENTER     0x300     SC_SIMULATION 0x600   ← 未被任何 PI_ 使用
+                        SC_GLOBAL     0x700
+SC_MASK_BIT   0xF00
+
+ST_SAME_SERV_GROUP 0x1000   ← 只在此一處被讀（CnUser.cpp:302）
+ST_MASK_BIT        0xF000
 ```
 
-分派邏輯在 `KNetLayer::Dispatch`：
-
-```cpp
-if (CompareServerLevel(dest, myLevel) == 0 || dest == 0)
-    switch (dest & PC_MASK) { ... }   // 本地處理
-else
-    // 透過 Proxy 轉發
-```
-
-### 5.3 命名路由常數（實測）
-
-| 常數 | 值 | 意思 |
-|---|---|---|
-| `PI_GS_PROXY` | 0x101 | GameServer 的 Proxy 通道 |
-| `PI_GS_USER` | 0x202 | GameServer 的使用者 |
-| `PI_GS_SERVER_SAME` | 0x1204 | 同群組的 GameServer |
-| `PI_CN_USER` | 0x302 | CenterServer 的使用者 |
-| `PI_CN_ROOM` | 0x305 | CenterServer 的房間 |
-| `PI_CHANNEL_USER` | 0x402 | Channel 使用者 |
-| `PI_LOGIN_USER` | 0x502 | Login 使用者 |
-| `PI_GLOBAL_SERVER` | 0x704 | GlobalServer |
+`ST_SAME_SERV_GROUP` **只在 `KCnUser::RoutePacket()` 內生效**（`CenterServer/CnUser.cpp:302`），
+作用是在 `#ifdef SERV_INTEGRATION` 下擋掉「不同伺服器群組」的事件。
+`KncSend()` 本身完全不看 `ST_*`。
 
 ---
 
+### 5.2 ⚠️ 分派邏輯**不在** `KNetLayer::Dispatch`（舊版錯誤）
+
+舊版本節寫「分派邏輯在 `KNetLayer::Dispatch`」，**原始碼中不存在該函式**。
+真實的入口是 **`KncSend()`**（`Common/KncSend.cpp:37`）。這是全伺服器唯一的跨行程路由函式。
+
+```cpp
+void KncSend( DWORD dwPIFrom_, UidType nFrom_, KEventPtr spEvent_ )
+{
+    int iEval = CompareServerLevel( dest, dwPIFrom_ );   // dest.SC_ - from.SC_
+    if( iEval == 0 || GetServerClass(dest) == 0 )        // 同層 或 dest 無 SC_ ⇒ 本行程
+    {
+        switch( GetPerformerClass(dest) ) {              // 用 PC_* 選本地處理器
+        case PC_SERVER:    ...
+        case PC_ACCOUNT_DB: case PC_GAME_DB: ... → SiKDBLayer()->QueueingEvent();
+        case PC_USER:      → KActorManager::QueueingEvent()
+        case PC_CHARACTER: → QueueingByCID()
+        case PC_ROOM:      → KRoomManager::QueueingEventToRoom()
+        default:           → LOG "잘못된 퍼포머" 且**直接丟棄**
+        }
+    }
+    else if( iEval < 0 )   // dest 層級較低 ⇒ 沿 trace 回送
+    else                   // dest 層級較高 ⇒ SiKProxyManager()->SendPacket() 往上轉
+}
+```
+
+`CompareServerLevel()` 的權威語意（`KncSend.cpp:11-18` 的韓文註解）：
+
+```cpp
+// 0보다 큰 수   : 목적지가 더 상위 레벨   → 目的地層級較高 ⇒ 往上送 Proxy
+// 0보다 작은 수 : 목적지가 더 하위 레벨   → 目的地層級較低 ⇒ 沿 trace 回送
+// 0             : 동일 레벨               → 同層 ⇒ 本行程處理
+return (dwDestPI & SC_MASK_BIT) - (dwCurrentPI & SC_MASK_BIT);
+```
+
+#### 5.2.1 ⚠️ `PC_PROXY` 在 `KncSend` 的 switch 裡**沒有 case**
+
+實測 `grep -c "case PC_PROXY" KncSend.cpp` = **0**。因此送到 `PI_*_PROXY` 的事件會落到 `default`：
+
+```cpp
+default:
+    START_LOG( cerr, L"잘못된 퍼포머로 보냄." )   // 只寫錯誤 log，不投遞
+```
+
+這條路徑**只在 `GetServerClass(dest) == 0`（`iEval == 0`）時**才會進入，
+而三個 proxy 常數都是 `SC_GAME | PC_PROXY` = 0x201（非 0），
+所以實務上一定走 `iEval` 分支，不會掉進 `default`。
+⇒ **重寫時不要照抄這個 switch**；proxy 的正確語意見 §5.4。
+
+#### 5.2.2 ⚠️ `CenterServer` 的 `KCnUser::RoutePacket()` 有**第二份**分派 switch
+
+`CenterServer/CnUser.cpp:265-365` 自己重寫了一次，且與 `KncSend` **不一致**：
+
+| 項目 | `KncSend.cpp` | `CnUser.cpp:335` |
+|---|---|---|
+| DB 類別 | 列了 13 個 `case` | **只列 `PC_ACCOUNT_DB` / `PC_LOG_DB` 兩個** |
+| `PC_PARTY` | 無 | 有（`#ifdef SERV_CHANNEL_PARTY`） |
+| `PC_PROXY` | 無 | 無 |
+| `default` 行為 | log 後丟棄 | log 後**回傳 true（視為已處理）** |
+
+⇒ `CenterServer` 收到送往 `PC_GAME_DB`／`PC_EVENT_DB`／`PC_SCRIPT_DB` 的事件時，
+會落進 `default` 被**靜默丟棄**（只留一行 log）。這是舊架構的真實缺陷，重寫時勿複製。
+
+### 5.3 `ePerformerID`：85 個具名路由（**不是** `_ENUM` 巨集）
+
+⚠️ `PI_*` **不是** `_ENUM(...)` 巨集成員（`grep "_ENUM( *PI_"` 回 0），
+而是 `KncSend.h` 內手寫的 `enum ePerformerID`（`:112-295`）。
+每個成員是 `SC_y | PC_z` 的編譯期組合，**大量成員被行首 `//#ifdef` 註解掉**。
+
+`tools/expand_performer_id.py` 展開結果（TWHK profile）：
+
+| 所屬伺服器 | 具名路由數 |
+|---|---|
+| `SC_GAME` | 29 |
+| `SC_LOGIN` | 22 |
+| `SC_GLOBAL` | 10 |
+| `SC_CENTER` | 9 |
+| `SC_CHANNEL` | 9 |
+| 無 `SC_`（`PI_ACCOUNT_DB` / `PI_LOG_DB` / `PI_EVENT_DB` / `PI_SCRIPT_DB`） | 4 |
+| `SC_CLIENT` | 1 |
+| **合計**（另加 `PI_NULL = -1`） | **84 + 1** |
+
+#### 5.3.1 ⚠️ 兩個「同值不同名」的別名
+
+| 值 | 別名 | 意義 |
+|---|---|---|
+| `0x000201` | `PI_CN_PROXY` / `PI_LOGIN_PROXY` / `PI_GLOBAL_PROXY` | **三個不同伺服器行程的同一個路由號**——靠各自的行程邊界區分，不是靠值 |
+| `0x000554` | `PI_LOGIN_PUBLISHER_BILLING` / `PI_LOGIN_GARENA_BILLING` | PH 版別名，TWHK 不用 |
+
+`ImplPfID( classname, id )`（`Performer.h:94`）只是把 id 存成靜態成員供 `GetPfID()` 回傳，
+**沒有「以 PfID 為鍵」的註冊表**（`grep "map<.*ePerformerID"` 回 0）。
+⇒ 同一個 PI 被多個類別綁定**不是 bug**，因為那些類別本來就在不同行程。
+
+#### 5.3.2 舊版 §5.3 表格的訂正
+
+| 常數 | 舊值 | 實測值 | 判定 |
+|---|---|---|---|
+| `PI_GS_PROXY` | 0x101 | **0x000101** | ✅ |
+| `PI_GS_USER` | 0x202 | **0x000202** | ✅ |
+| `PI_GS_SERVER_SAME` | 0x1204 | **0x001204** | ✅ |
+| `PI_CN_USER` | 0x302 | **0x000302** | ✅ |
+| `PI_CN_ROOM` | 0x305 | **0x000305** | ✅ |
+| `PI_CHANNEL_USER` | 0x402 | **0x000402** | ✅ |
+| `PI_LOGIN_USER` | 0x502 | **0x000502** | ✅ |
+| `PI_GLOBAL_SERVER` | 0x704 | **0x000704** | ✅ |
+
+（值全部正確，前綴只是寫法差異。`KncSend.h` 的 `enum ePerformerID` 就是這樣寫的。）
+
+---
+
+## 5A. 路由實測：出口、綁定、分派（輪次 17）
+
+本節所有數字可用 `python3 tools/audit_server_routing.py` 重現。
+
+### 5A.1 送包出口共 **4 類**，`KncSend` 只是其中一類
+
+只掃 `KncSend` 會漏掉大半。實測（`KncWX2Server/` 全掃，已剝註解）：
+
+| 出口 | 用法 | 呼叫點 | 目的地表示 | 去向 |
+|---|---|---|---|---|
+| **A** `KncSend( from, nFrom, to, ... )` | 跨行程 + 本行程 | **364**（`.h` 251 / `.cpp` 113） | `PI_*` 346、`PC_*` 8、變數 10 | `KncSend.cpp` 的 switch |
+| **B** `spEvent->SetData( PI_, ... )` | 建好事件再手動 `Queueing*` | **282** | 見下表 | 由呼叫者自選 `Queueing*` |
+| **C** `KSession::SendPacket/SendID( PI_, ... )` | 直接寫進 socket | **12** | 全是 `PI_*` | 不經分派，直接序列化 |
+| **D** 本行程 `Queueing*` 家族 | 不經路由 | **381** | UID | `QueueingEvent`262 / `QueueingTo`76 / `QueueingToAll`23 / `QueueingEventToRoom`13 / `QueueingEventToMatch`5 / `QueueingByCID`2 |
+
+**⚠️ 陷阱**：`KncSend` 有 **251/364 = 69% 的呼叫點在 `.h` 的 inline template 內**
+（如 `GSUser.h:2943` 的 `SendToAccountDB`）。只掃 `.cpp` 會少算 69%。
+
+`SetData(PI_NULL, ...)` 出現 **63/282 次**，那不是「送到 NULL」，而是
+**「目的地稍後才決定」**——建立事件後交給 `QueueingToAll` 等本行程函式，`PI_NULL` 只是佔位。
+
+### 5A.2 綁定：101 處 `ImplPfID`，覆蓋 62 個 PI（61 個非 NULL）
+
+```
+ImplPfID( KCnUser, PI_CN_USER );   →   const ePerformerID KCnUser::ms_ePfID( PI_CN_USER )
+```
+
+實測 **101 處**，其中 **26 處綁 `PI_NULL`**（IOCP、ThreadManager、ScriptRefresh 等不接收路由的物件）。
+⇒ 實際接收路由的綁定 = **75 處**，分配到 **61 個** `PI_*`。
+
+**⚠️ 一個 PI 綁多個類別（排除 `PI_NULL`）共 7 組**，全部是「同一支程式碼在
+不同國別／不同行程被編譯成不同類別」：
+
+| PI | 綁定類別 | 說明 |
+|---|---|---|
+| `PI_GS_PUBLISHER_BILLING` | BR/CN/EU/ID/IN/JP/TW/US **8 個**計費管理器 | 依國別 `#ifdef` 擇一編譯 |
+| `PI_GS_PUBLISHER_BILLING_DB` | `KGSASBillingDBThread`(TH) / `KGSGASHBillingThread`(TW) | 同上 |
+| `PI_LOGIN_NX_AUTH` | `KNexonAuthManager` / `KNexonBillingAuthManager` | 只有一個會編譯 |
+| `PI_CN_PARTY` | `KCnParty` / `KCnPartyManager` / `KMatchMakingManager` | ⚠️ 見下 |
+| `PI_CN_ROOM` | `KCnBaseRoom` / `KCnRMEventProcess` | 一個是資料容器、一個是處理器 |
+| `PI_LOGIN_ROOM` | `KLoginBaseRoom` / `KLoginRMEventProcess` | 同上 |
+| `PI_GLOBAL_AUTO_PARTY` | `KAutoParty` / `KAutoPartyMakingManager` | 同上 |
+
+**⚠️ `GlobalServer/MatchMakingManager.cpp:135` 綁的是 `PI_CN_PARTY`**（`SC_CENTER`），
+而 `GlobalServer` 是 `SC_GLOBAL`。這是**跨伺服器類別的誤用**，但因為同值 PI 不經過註冊表，
+實際只影響 `GetPfID()` 的回報值，不影響路由。重寫時應給它專屬的
+`PI_GLOBAL_MATCH_MAKING`（`Matching.cpp` 的 `KMatch` 已用 0x70F）。
+
+### 5A.3 分派：**5 種**函式名、107 個類別、2,495 個相異 EventID
+
+⚠️ 分派函式不只 `ProcessEvent`：
+
+| 函式 | 實作數 |
+|---|---|
+| `ProcessEvent` | 102 |
+| `ProcessNativeEvent` | **6** ← 舊版完全漏掉，`KPvPRoom` 的 33 條 `ERM_*` 全在這裡 |
+| `ProcessRecvEvent` | 1 |
+| `ProcessEventExpand` | 1 |
+| `ProcessAdminEvent` | 1 |
+
+#### ⚠️ 兩個「只看 grep 就會錯」的陷阱
+
+**陷阱 1：`KGSUser` 的分派不是 `CASE()`，是 `EVENT_HANDLER()`**
+
+`GameServer/GSUserFunction.cpp:15240` 在 `switch` 內**重新 `#define`** 巨集：
+
+```cpp
+#define EVENT_HANDLER( eventid ) CASE_CHECK_ERR( eventid )
+```
+
+而 `GSUser.h:1931` 又 `#undef EVENT_HANDLER` 改成 `DECL_ON_FUNC`。
+⇒ 同一個巨集名在不同位置有三種展開；只認 `CASE(` 會讓 **`KGSUser` 的 1,250 條分派全部消失**。
+
+實測語法分佈：
+
+| 語法 | 次數 |
+|---|---|
+| `CASE` / `_CASE` / `CASE_NOPARAM` | 1,593 |
+| `EVENT_HANDLER` | 767 |
+| `_EVENT_HANDLER` | 390 |
+| `EVENT_HANDLER_NOPARAM` | 109 |
+
+**陷阱 2：`switch` body 由 `#include` 注入**
+
+`GSUserFunction.cpp` 的 `switch` 內沒有任何一行 `CASE`，全部是
+`#include "GSUserPvp.h"` 之類。**不展開 include 就統計不到**。
+
+⚠️ 展開 include 時**去重必須只在「當前 include 鏈」上做**（防循環）。
+若用全域集合去重，`GSUser*.h` 會先在檔案頂端（透過 `GSUser.h`）被展開一次，
+等到 `ProcessEvent` 內真正 `#include "GSUserPvp.h"` 時就被整個丟掉
+—— 實測這一個 bug 會讓 `KGSUser` 從 1,250 條掉到 27 條。
+
+**陷阱 3：不能用大括號深度判斷函式邊界**
+
+字串常數裡的 `'{'` / `'}'` 會讓深度永久失衡，導致該檔後面所有函式都不被辨識。
+改用「到下一個 `::Process*Event*` 標頭為止」的區間法。
+
+### 5A.4 分派最多的類別（前 10）
+
+| 類別 | 分派 EventID 數 |
+|---|---|
+| `KGSUser` | **1,250** |
+| `KGSGameDBThread` | 194 |
+| `KLoginUser` | 153 |
+| `KGSLogDBThread` | 101 |
+| `KGameServer` | 94 |
+| `KRoom` | 57 |
+| `KGSAccountDBThread` | 54 |
+| `KLoginServer` | 43 |
+| `KNexonBillingTCP` | 42 |
+| `KLoginGameDBThread` | 39 |
+
+`KGSUser` 一個人就佔 **44%**（1,250/2,831）。⇒ 重寫時這是優先度最高的單一類別。
+
+#### 5A.4.1 `KGSUser` 的 1,250 條有多少真的在 TWHK 生效？
+
+`KGSUser` 共有 **1,250** 個相異分派目標，分佈在兩個函式：
+`ProcessEvent` **995** 條、`ProcessEventExpand` **356** 條（數字為出現次數，去重後 1,250）。
+下列比例以 `ProcessEvent` 的 995 條為分母：
+
+| | 條數 |
+|---|---|
+| 總分派條數 | **995** |
+| 在**條件編譯**區塊內 | **548（55.1%）** |
+| ↳ 其中被 TWHK 關閉的巨集包住 | **62（6.2%）** |
+| 無條件 | 447 |
+| **⇒ TWHK 實際生效** | **933** |
+
+包住最多分派的巨集（前 5，皆**在 TWHK 開啟**）：
+
+| 巨集 | 包住條數 | TWHK 狀態 |
+|---|---|---|
+| `SERV_BATTLE_FIELD_SYSTEM` | 224 | ✅ `ServerDefine.h:2768` |
+| `SERV_PSHOP_AGENCY` | 22 | ✅ |
+| `SERV_GLOBAL_BILLING` | 18 | ✅ `ServerDefine.h:4613` |
+| `SERV_ENTRY_POINT` | 14 | ✅ |
+| `SERV_SECOND_SECURITY` | 13 | ✅ |
+
+**TWHK 關閉的巨集**（`ServerDefine_Global.h` `#undef` 或 `ServerDefine.h` 的 `//#define`）：
+`SERV_LOCAL_RANKING_SYSTEM`（12 條）、`SERV_RELATIONSHIP_EVENT_INT`（12 條）、
+`SERV_EVENT_BINGO`（12 條）、`SERV_RECRUIT_EVENT_BASE`（9 條）、`SERV_NEXON_COUPON_SYSTEM`（8 條）。
+
+⇒ **結論**：`KGSUser` 的分派**不是**「大部分被巨集關掉」，93.8% 在 TWHK 是活的。
+重寫時這 933 條全部都要有對應處理。
+
+⇒ **方法論告誡**：只用「條件編譯佔比」估死碼會嚴重高估（55% vs 實際 6.2%）。
+必須先求值 `#ifdef` 鏈（§5.1.1 的判定方法）。
+
+### 5A.5 ⚠️ 41 個類別「綁了 PI 但完全沒有分派」
+
+這些類別有 `ImplPfID`，但 `ProcessEvent` 內一個 `case` 都沒有。
+落到 `default` 的事件會被 log 後丟棄：
+
+| 群組 | 類別 |
+|---|---|
+| 非 TW 計費/認證（不會編譯） | `KAsiaSoftAuthManager`、`KBRPayletterBillingManager`、`KCJBillingManager`、`KFunizenAuthManager`、`KGASHAuthManager`、`KGASHBillingTCPManager`、`KGameForgeAuthManager`、`KGameForgeBillingManager`、`KGiantAuthManager`、`KGiantBillingManager`、`KGiantCouponManager`、`KGiantInfoManager`、`KGiantRoleRegManager`、`KK3RComboAuthManager`、`KLevelUpAuthManager`、`KLoginNetCafeManager`、`KNaunBillingManager`、`KPurpleAuthManager`、`KPurpleBillingManager`、`KPayletterBillingManager` |
+| 基礎設施（`PI_NULL`） | `KCnScriptRefreshManager`、`KChannelScriptRefreshManager`、`KDBThreadManager`、`KGarenaBillingIocp`、`KGarenaBillingThreadManager`、`KIocp`、`KGSScriptRefreshManager`、`KGlobalScriptRefreshManager`、`KLoginScriptRefreshManager`、`KTCPThreadManager`、`KTRIocp`×2、`KTRThreadManager` |
+| ⚠️ **TWHK 有編譯、但收到事件只會 log 後丟棄** | `KCnAccountDBThread`(`PI_CN_ACCOUNT_DB`)、`KCnBaseRoom`、`KLoginBaseRoom`、`KNexonAuthManager`、`KNexonBillingAuthManager`(`PI_LOGIN_NX_AUTH`)、`KNexonBillingManager`、`KNexonBillingTCPManager`、`KNexonSOAPManager` |
+
+這 41 個是**工具輸出**的完整清單（上表前兩組共 33 個 + 第三組 8 個）。
+⚠️ 注意 `KGSUser` **不在**清單裡——它的 1,250 條分派用 `EVENT_HANDLER` 語法，
+工具初版用 `CASE` 判斷時曾把它誤判成「無分派」（見 §5A.3 陷阱 1）。
+
+### 5A.6 23 個 PI 從未被當「目的地」使用
+
+| PI | 值 | 綁定類別 |
+|---|---|---|
+| `PI_GS_ACCOUNT_DB` | 0x206 | `KGSAccountDBThread` |
+| `PI_GS_PARTY` | 0x20C | **無** |
+| `PI_GS_NX_BILLING` | 0x20D | `KNexonBillingManager` |
+| `PI_GS_NX_SOAP` | 0x210 | `KNexonSOAPManager` |
+| `PI_GS_PUBLISHER_AUTH` | 0x253 | **無** |
+| `PI_GS_SCRIPT_DB` | 0x292 | `KGSScriptDBThread` |
+| `PI_CN_ACCOUNT_DB` | 0x306 | `KCnAccountDBThread` |
+| `PI_CN_GAME_DB` | 0x307 | `KCnGameDBThread` |
+| `PI_CN_LOG_DB` | 0x308 | `KCnLogDBThread` |
+| `PI_CN_SMS_DB` | 0x309 | `KCnSMSDBThread` |
+| `PI_CN_EVENT_DB` | 0x391 | `KCnEventDBThread` |
+| `PI_CHANNEL_LOGIN_PROXY` | 0x401 | `KChannelLoginProxy` |
+| `PI_CHANNEL_GAME_DB` | 0x407 | **無** |
+| `PI_CHANNEL_EVENT_DB` | 0x491 | **無** |
+| `PI_LOGIN_KOG_BILLING_MANAGER` | 0x551 | **無** |
+| `PI_LOGIN_PUBLISHER_AUTH` | 0x553 | **無** |
+| `PI_LOGIN_PUBLISHER_BILLING` | 0x554 | **無** |
+| `PI_LOGIN_PUBLISHER_BILLING_DB` | 0x555 | **無** |
+| `PI_LOGIN_GIANT_AUTH` | 0x583 | `KGiantAuthManager` |
+| `PI_LOGIN_EVENT_DB` | 0x591 | **無** |
+| `PI_GLOBAL_ACCOUNT_DB` | 0x706 | `KGlobalAccountDBThread` |
+| `PI_GLOBAL_LOG_DB` | 0x708 | `KGlobalLogDBThread` |
+| `PI_GLOBAL_EVENT_DB` | 0x791 | `KGlobalEventDBThread` |
+
+⚠️ **不要直接判成死碼**：多數是透過 `SendToAccountDB` 之類的 inline 包裝送出，
+包裝內寫的是**別的 PI**（例如 `KGSUser::SendToAccountDB` 實際送 `PI_ACCOUNT_DB` 0x006，
+不是 `PI_GS_ACCOUNT_DB` 0x206）。⇒ 這 23 個是「定義了但沒有任何送包路徑指向」，
+重寫時可安全省略，但**要先確認沒有 `#define` 別名**。
+
+其中 **8 個連 `ImplPfID` 都沒有**（`PI_GS_PARTY`、`PI_GS_PUBLISHER_AUTH`、
+`PI_CHANNEL_GAME_DB`、`PI_CHANNEL_EVENT_DB`、`PI_LOGIN_KOG_BILLING_MANAGER`、
+`PI_LOGIN_PUBLISHER_AUTH`、`PI_LOGIN_PUBLISHER_BILLING`、`PI_LOGIN_EVENT_DB`）
+—— 這些是**確定的死常數**。
+
+---
 ## 6. 各伺服器職責
 
 ### 6.1 `GameServer`（最大，149 個 `.cpp`）

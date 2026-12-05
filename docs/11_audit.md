@@ -32,6 +32,9 @@
 | `tools/audit_event_coverage.py` | EventID × struct × handler × `_CASE` 改綁的四向對照 | `03` §8.1.5 |
 | `tools/audit_message_paths.py` | **4 條路徑**的聯集分類（含客戶端 `Handler_`），判別真死訊息 | `03` §8.1.6 |
 | `tools/extract_sp_contracts.py` | 483 支活 SP 的呼叫合約（參數數／順序／輸出欄位） | `08` §3.10 |
+| `tools/expand_performer_id.py` | `ePerformerID` 全部 84+1 個 `PI_*` 的實際值與 `SC_`/`PC_`/`ST_` 拆解 | `07` §5.3 |
+| `tools/audit_server_routing.py` | **4 種出口 × 5 種分派函式 × 5 種巨集語法 × include 展開**的完整路由表 | `07` §5A |
+| `tools/audit_server_routing.py --mentions` | 「無路徑訊息」在 EventID 之外是否還有殘留程式碼（**約 4.5 分鐘**） | `03` §8.1.6 |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -41,9 +44,12 @@ python3 tools/count_packets.py
 python3 tools/audit_event_coverage.py      # 約 20 秒
 python3 tools/extract_sp_contracts.py
 python3 tools/audit_message_paths.py      # 約 17 秒
+python3 tools/expand_performer_id.py       # 約 15 秒
+python3 tools/audit_server_routing.py      # 約 13 秒
+python3 tools/audit_server_routing.py --mentions   # 約 4.5 分鐘（需先跑 audit_message_paths）
 ```
 
-⚠️ 這四個工具都**寫死了 TWHK profile**
+⚠️ 這些工具都**寫死了 TWHK profile**
 （`ServerDefine.h` + `ServerDefine_Global.h` + `ServerDefine_TWHK.h`）。
 換國別要改工具內的 `files` 清單。
 
@@ -77,10 +83,41 @@ python3 tools/audit_message_paths.py      # 約 17 秒
 
 | 分類 | 數量 |
 |---|---|
-| 有活路徑、必須實作 | **2,651**（多路徑 756 + 僅伺服器 1,451 + 僅發送端 444） |
-| 完全無路徑（保留空槽即可） | **729** |
-| ↳ 其中「有現成程式碼被 `#ifdef` 關掉」 | **637 ← 工作量紅利** |
-| ↳ 其中「連 struct 都沒有」 | **92** |
+| 有活路徑、必須實作 | **2,652**（以「分派點是否存在」為準，`2,872 − 220`） |
+| 完全無路徑（保留空槽即可） | **220**（輪次 16 的「729」是含死分支的口徑，見下） |
+| ↳ 其中「有現成程式碼被 `#ifdef` 關掉」 | **614 ← 工作量紅利** |
+| ↳ 其中「連 struct 都沒有」 | **115** |
+
+> ⚠️ **兩個「無路徑」數字的差別**（都對，但分母不同）：
+> **729** = 「四條路徑都沒有」的**全部**事件（含 **512 個整個分支都在死 `#ifdef` 內**的）；
+> **220** = 只算**活分支**、且「分派點／送出端／客戶端 handler／客戶端註冊」全都沒有。
+> `2,872`（活事件）= `3,384 − 512`（死分支）。
+
+---
+
+## 2.6 輪次 17 修正：輪次 16 自己犯了同一類錯誤
+
+輪次 16 的教訓是「**沒有 handler ≠ 死訊息**」。輪次 17 發現：輪次 16 用來判定
+「**有** handler」的方法，同樣只掃了一條路徑。
+
+| # | 輪次 16 寫的 | 實測 | 影響 |
+|---|---|---|---|
+| 13 | 「637 個無路徑訊息有現成程式碼」 | **無法重現**。該數字由未進版控的臨時腳本產生，且只掃 `KncWX2Server/` 2,122 檔。用 `tools/audit_server_routing.py --mentions`（掃 8,438 檔、限副檔名、排除 `EventID_*.h`）得 **614 / 115** | **中：數字錯了 23 個，且不可稽核** |
+| 14 | 「2,651 = 756 + 1,451 + 444」 | 算術漏加「僅客戶端註冊」的 **4**；且 `sh` 路徑本身有 **3 個假活路徑**（`_IMPL_ON_FUNC` 有、`_CASE` 被註解掉） | **低：量級正確，定義不佳** |
+| 15 | 分派只看 `ProcessEvent` + `CASE()` | 實際有 **5 種**分派函式（漏 `ProcessNativeEvent` 等）與 **5 種**巨集語法（漏 `EVENT_HANDLER` 系）。`KGSUser` 的 **1,250 條**分派完全沒被計入 | **高：`KGSUser` 是最大單體，先前等於隱形** |
+| 16 | 「分派邏輯在 `KNetLayer::Dispatch`」（`07` §5.2 舊文） | **原始碼中不存在該函式**。真實入口是 `KncSend()`（`Common/KncSend.cpp:37`） | **高：重寫時找不到對應的設計起點** |
+
+**⇒ 三個新的「只看 grep 就會錯」陷阱，已寫入 `07_server.md` §5A.3**：
+
+1. `KGSUser` 的分派不是 `CASE()`，是 `EVENT_HANDLER()`（`GSUserFunction.cpp:15240` 在
+   `switch` 內重新 `#define`，`GSUser.h:1931` 又 `#undef` 改回宣告）。
+2. `switch` body 由 `#include "GSUserXxx.h"` 注入，**不展開 include 就統計不到**。
+3. 展開 include 時**去重只能做在當前 include 鏈上**——用全域集合去重會讓
+   `GSUser*.h` 在檔案頂端先被吃掉，`KGSUser` 從 1,250 條掉到 27 條。
+
+**⇒ 方法論結論**：任何「某個 EventID 有沒有實作」的判定，都必須**同時**檢查
+① 4 種送包出口、② 5 種分派函式、③ 5 種巨集語法、④ include 注入的 body。
+只做其中一項的統計，數字一定偏低。
 
 ---
 

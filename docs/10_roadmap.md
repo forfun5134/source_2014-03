@@ -882,9 +882,16 @@ test('data042.kom header', async () => {
 | 序列化 schema 總量 | **1,947**（1,688 + 259） | `03_packets.md` §8.1.5 |
 | 有 handler 的訊息 | **1,467** | `03_packets.md` §8.1.5 |
 | 訊息路徑分類（4 條路徑） | 多路徑 **756** / 僅伺服器 handler **1,451** / 僅發送端 **444** / 僅客戶端註冊 **4** | `03_packets.md` §8.1.6 |
-| **完全無任何路徑的訊息** | **729**（其中 **637** 有現成程式碼被 `#ifdef` 關掉、**92** 連 struct 都沒有） | `03_packets.md` §8.1.6 |
-| 有活路徑、必須實作的訊息 | **2,651**（756 + 1,451 + 444） | `03_packets.md` §8.1.6 |
+| **完全無任何路徑的訊息** | **729**（其中 **614** 有現成程式碼被 `#ifdef` 關掉、**115** 連 struct 都沒有） | `03_packets.md` §8.1.6 |
+| 有活路徑、必須實作的訊息 | **2,652**（以「分派點是否存在」為準，`2,872 − 220`） | `03_packets.md` §8.1.6.1 |
 | 客戶端 `Handler_*` 函式 | **1,179**（`X2Lib/`，前綴會剝除） | `03_packets.md` §8.1.6 |
+| 伺服器路由具名常數 `PI_*` | **84 + `PI_NULL`**（`ePerformerID`，非 `_ENUM` 巨集） | `07_server.md` §5.3 |
+| 送包出口 | **4 類**：`KncSend` 364（`.h` 251 / `.cpp` 113）、`SetData` 282、`Session::SendPacket` 12、本行程 `Queueing*` 381 | `07_server.md` §5A.1 |
+| `ImplPfID` 綁定 | **101 處**（26 處綁 `PI_NULL`）→ 75 個有效，覆蓋 **61 個** `PI_*` | `07_server.md` §5A.2 |
+| 分派函式 / 實作數 | **5 種**：`ProcessEvent`102、`ProcessNativeEvent`6、`ProcessRecvEvent`1、`ProcessEventExpand`1、`ProcessAdminEvent`1 | `07_server.md` §5A.3 |
+| 分派目標（去重前 / 後） | **2,831 / 2,495** 個相異 EventID | `07_server.md` §5A.3 |
+| `KGSUser` 的分派量 | **1,250**（佔全體 44%，用 `EVENT_HANDLER` 巨集，非 `CASE`） | `07_server.md` §5A.4 |
+| 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
 | `_CASE` 型別改綁 | **405 / 422 = 96.0%** | `03_packets.md` §8.1.5 |
 | 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |
 | 封包 `typedef` 別名訊息 | **415**（`KPacketOK` 佔 142） | `03_packets.md` §8.2 |
