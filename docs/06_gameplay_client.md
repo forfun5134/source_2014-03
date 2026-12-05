@@ -1,0 +1,1003 @@
+# 06 — 客戶端遊戲邏輯與呈現
+
+本卷說明 `X2Lib/`（客戶端邏輯）與 `KTDXLIB/`（DX9 引擎 + GUI）的結構，
+以及每一層在 WebGPU 版對應到什麼。
+
+---
+
+## 0. 全域圖
+
+```
+X2/                 exe 入口（WinMain、D3D 初始化、視窗）
+ └─ X2Lib/          遊戲邏輯（305 .h / 288 .cpp，123,005 行 header）
+     ├─ CX2Main     狀態機總管（X2_STATE），持有 m_pNowState
+     ├─ CX2State*   32 個「畫面狀態」
+     ├─ CX2Game     戰鬥場景（副本/PvP/戰場）
+     │   ├─ CX2GameUnit  單位基底（201 virtual）
+     │   │   ├─ CX2GUUser   玩家角色（4,216 行）
+     │   │   └─ CX2GUNPC    怪物/NPC（4,482 行）
+     │   ├─ CX2World      場景、地形、光照、粒子
+     │   └─ CX2DamageManager 傷害計算
+     └─ CX2UIManager  ~48 個 UI 面板
+ └─ KTDXLIB/        DX9 引擎層（裝置、GUI、動畫、音效、網路）
+```
+
+**行數分佈（實測前 10 大 header）**：
+
+| 檔案 | 行數 | 角色 |
+|---|---|---|
+| `X2GameUnit.h` | 4,600 | 單位基底 |
+| `X2GUNPC.h` | 4,482 | 怪物 |
+| `X2GUUser.h` | 4,216 | 玩家 |
+| `X2UnitManager.h` | 2,912 | 單位樣板索引（1,869 個 `NUI_*`） |
+| `X2Main.h` | 2,807 | 總管 |
+| `X2Unit.h` | 2,725 | 單位資料（`UnitData`） |
+| `X2SkillTree.h` | 2,659 | 技能樹 |
+| `X2GuEve.h` | 2,629 | 伊芙專屬 |
+| `X2ServerPacketDef.h` | 2,134 | 封包結構 |
+| `X2Define.h` | 2,045 | 全域常數 |
+
+⇒ **`X2GameUnit.h` 是整個重寫的核心難點**：4,600 行、201 個 virtual、涵蓋移動/攻擊/狀態/碰撞/渲染。
+
+---
+
+## 1. 頂層狀態機（`CX2Main`）
+
+### 1.1 `X2_STATE`（列舉 27 項，`X2Main.cpp` 實際 `new` 出 21 個場景）
+
+```cpp
+enum X2_STATE {
+    XS_INVALID = 0,
+    XS_START_UP, XS_LOGIN, XS_JOIN, XS_LOADING,
+    XS_BEGINNING,        // 或 XS_SERVER_SELECT（依 ELSWORD_NEW_BEGINNING）
+    XS_CREATE_UNIT,
+    XS_PVP_LOBBY, XS_PVP_ROOM, XS_PVP_GAME, XS_PVP_RESULT,
+    XS_DUNGEON_ROOM, XS_DUNGEON_GAME, XS_DUNGEON_RESULT,
+    XS_VILLAGE_MAP,
+    XS_SQUARE_GAME,
+    XS_TRAINING_SCHOOL, XS_TRAINING_GAME, XS_TRAINING_RESULT,
+    XS_CLASS_CHANGE,
+    XS_ARCADE_RESULT, XS_ARCADE_GAME, XS_ARCADE_LOBBY, XS_ARCADE_ROOM,
+    XS_BATTLE_FIELD,
+    XS_WEDDING_GAME,
+    XS_END,
+};
+```
+
+`X2Lib/X2State*.h` 共 **32 個檔案**，但只有 21 個被 `X2Main::OnFrameMove` 的
+`switch (m_NextStateID)` 以 `new CX2State*()` 建立（`X2Main.cpp:5164-5429`）。
+`Menu`、`Option`、`UnitSelect`、`CommonBG`、`AutoChanger` 等是輔助類別，不是場景。
+
+**已死（程式碼被註解）**：
+- `XS_CLASS_CHANGE` → `CX2StateClassChange` 整個 `.cpp` 被註解掉（`X2StateClassChange.cpp:7-141`）。
+- `XS_ARCADE_RESULT/GAME/LOBBY/ROOM` → 同樣被註解（`X2StateArcade*.cpp`）。
+- `XS_BEGINNING` 與 `XS_SERVER_SELECT` 由 `ELSWORD_NEW_BEGINNING` **二選一**：
+  TWHK 服務版啟用 `ELSWORD_NEW_BEGINNING` ⇒ 只有 `XS_BEGINNING` 生效。
+
+⇒ **實際的場景圖有 21 個節點、其中 `XS_BEGINNING`/`XS_SERVER_SELECT` 只會存在一個。**
+
+### 1.2 `CX2State` 基底（`KTDXStage` 子類）
+
+```cpp
+class CX2State : public CKTDXStage {
+    virtual HRESULT OnFrameMove( double fTime, float fElapsedTime );
+    virtual HRESULT OnFrameRender();
+    virtual bool    MsgProc( HWND, UINT, WPARAM, LPARAM );
+    virtual void    SetLuaFrameMoveFunc_LUA( const char* pFuncName );
+    virtual bool    UIEventProc( HWND, UINT, WPARAM, LPARAM );
+    virtual bool    UICustomEventProc( ... );
+    virtual bool    UICustomFuncProc( ... );
+    virtual bool    UIServerEventProc( ... );
+    virtual bool    UIServerTimeOutProc( ... );
+    virtual bool    UIP2PEventProc( ... );
+    // + 數十個 Handler_EGS_*_REQ / _ACK / _NOT
+};
+```
+
+**狀態切換機制**（`X2Main.cpp:5126-5429`）：
+`CX2Main::OnFrameMove` 內以 `switch( m_NextStateID )` **`new` 出新的 `CX2State*`**，
+先 `SAFE_DELETE(m_pNowState)`（`m_pNowState = NULL`）再建立新的。
+⇒ 每次切換都**完整重建**畫面物件（不是物件池）。這是舊架構的效能來源之一。
+
+| `X2_STATE` | 類別 |
+|---|---|
+| `XS_START_UP` | `CX2StateStartUp` |
+| `XS_LOGIN` / `XS_JOIN` / `XS_LOADING` | `CX2StateLogin` / `Join` / `Loading` |
+| `XS_BEGINNING` | `CX2StateBeginning` |
+| `XS_CREATE_UNIT` | `CX2StateCreateUnit` |
+| `XS_PVP_LOBBY` / `_ROOM` / `_GAME` / `_RESULT` | `CX2StatePvPLobby` / `PVPRoom` / `PVPGame` / `PVPResult` |
+| `XS_DUNGEON_ROOM` / `_GAME` / `_RESULT` | `CX2StateDungeonRoom` / `DungeonGame` / `DungeonResult` |
+| **`XS_VILLAGE_MAP`** | **`CX2StateField`** ← 注意名稱不一致 |
+| `XS_SQUARE_GAME` | `CX2StateSquareGame` |
+| `XS_TRAINING_SCHOOL` / `_GAME` / `_RESULT` | `CX2StateTrainingSchool` / `Game` / `Result` |
+| `XS_BATTLE_FIELD` | `CX2StateBattleField` |
+| `XS_WEDDING_GAME` | `CX2StateWeddingGame` |
+
+### 1.3 WebGPU 對應
+
+| 舊 | 新 |
+|---|---|
+| `CKTDXStage` 繼承 + `new`/`delete` | `interface Scene { enter(); update(dt); render(pass); exit(); }` + `SceneManager`（保留 `new` 的語意：每次切換重建，避免殘留狀態） |
+| `MsgProc(HWND,...)` Win32 訊息 | DOM 事件（`pointerdown`、`keydown`）+ `InputState` |
+| `UIServerEventProc` 等 5 個 `*Proc` | 統一 `EventBus.emit(channel, payload)` |
+| `SetLuaFrameMoveFunc_LUA("func")` | 每個 Scene 內嵌一個 TS class，編譯期綁定 |
+
+---
+
+## 2. 單位系統（`CX2GameUnit`）
+
+### 2.1 階層
+
+```
+CX2GameUnit  : CKTDGObject, CKTDXDeviceHolder, KObservable<CX2GameUnit>
+ ├─ CX2GUUser  : 玩家（每個角色職業一個子類）
+ │    ├─ CX2GUElsword_SwordMan (1,652 行)
+ │    ├─ CX2GUAisha / CX2GUArme_VioletMage (1,572)
+ │    ├─ CX2GULire_ElvenRanger (1,944)
+ │    ├─ CX2GURaven (1,846)
+ │    ├─ CX2GuEve (2,629)
+ │    ├─ CX2GUChung (1,943)
+ │    ├─ CX2GUAra (1,428)
+ │    └─ CX2GUAdd (1,379)
+ └─ CX2GUNPC   : 怪物 / NPC（含 AI）
+```
+
+**職業 ID（`UNIT_CLASS`，實測）**：
+
+| 範圍 | 意義 |
+|---|---|
+| 0 | `UC_NONE` |
+| 1–9 | 初始職業（Elsword、Arme、Lire、Raven、Eve、Chung、Ara、Elesis、Add） |
+| 10–32 | 一轉（含 `UC_ELSWORD_KNIGHT`10、`UC_ARA_LITTLE_DEVIL`31、`UC_ADD_PSYCHIC_TRACER`32） |
+| 100–122 | 二轉（`UC_ELSWORD_LORD_KNIGHT`100 … `UC_ADD_LUNATIC_PSYKER`122） |
+| `UC_VALIDE_END` / `UC_END` | 上限 |
+
+⚠️ **ID 不連續**（10–32、100–122），且大量被 `#ifdef` 包住 ⇒ 必須以「固定列舉值」重現，不能用索引。
+
+**`UNIT_TYPE`**：`UT_NONE`0, `UT_ELSWORD`, `UT_ARME`, `UT_LIRE`, `UT_RAVEN`, `UT_EVE`, `UT_CHUNG`, `UT_ARA`, `UT_ELESIS`, `UT_ADD`, `UT_END`(10)。
+
+### 2.2 `InputData`（76 個 bool）
+
+玩家的輸入是 **76 個獨立 bool**，每個按鍵三態：
+
+| 後綴 | 意義 |
+|---|---|
+| `pure<Key>` | 按住（持續） |
+| `one<Key>` | 這一幀按下（邊緣觸發） |
+| `pureDouble<Key>` | 連按兩次後仍在按 |
+| `oneDouble<Key>` | 連按兩次的那一幀 |
+
+按鍵集合（19 個 × 4 = 76）：`Left, Right, Up, Down, Z, X, C, A, S, D, F, Q, W, E, R, LShift, LAlt, Space, LCtr`。
+
+**連段判定巨集**（`X2GUUser.h:31-190`）大量使用這 4 態組合，例如：
+
+```cpp
+#define IS_INPUT_DIR_CHANGED() \
+    ( ( m_InputData.pureRight && !m_FrameDataFuture.syncData.bIsRight ) || ... )
+```
+
+⇒ 新架構保留 4 態語意：
+
+```ts
+interface KeyState { held: boolean; pressed: boolean; heldDouble: boolean; pressedDouble: boolean }
+type InputData = Record<KeyName, KeyState>;   // 19 keys
+```
+
+### 2.3 單位狀態機（`GAME_UNIT_STATE_ID` + `USER_STATE_ID`）
+
+```cpp
+enum GAME_UNIT_STATE_ID {
+    GUSI_NONE=0, GUSI_LOADING, GUSI_READY, GUSI_PLAY, GUSI_DIE, GUSI_END,
+};
+```
+
+玩家另有 **84 個 `USI_*`**（`USI_BASE = GUSI_END+1`）：
+
+| 群組 | 狀態 |
+|---|---|
+| 死亡 | `USI_DIE_FRONT`, `USI_DIE_BACK` |
+| 開場 | `USI_START`, `USI_START_INTRUDE`, `USI_WIN`, `USI_LOSE` |
+| 移動 | `USI_WAIT`, `USI_WALK`, `USI_JUMP_READY`, `USI_JUMP_UP`, `USI_JUMP_DOWN`, `USI_JUMP_LANDING`, `USI_DASH`, `USI_DASH_END`, `USI_DASH_JUMP`, `USI_DASH_JUMP_LANDING`, `USI_HYPER_MODE` |
+| 受擊（地面） | `USI_DAMAGE_GROGGY`, `USI_DAMAGE_SMALL_FRONT/BACK`, `USI_DAMAGE_BIG_FRONT/BACK`, `USI_DAMAGE_DOWN_FRONT/BACK`, `USI_DAMAGE_STANDUP_FRONT/BACK` |
+| 受擊（空中） | `USI_DAMAGE_AIR_SMALL`, `USI_DAMAGE_AIR_DOWN`, `USI_DAMAGE_AIR_DOWN_INVINCIBLE`, `USI_DAMAGE_AIR_DOWN_LANDING`, `USI_DAMAGE_AIR_FALL`, `USI_DAMAGE_AIR_UP`, `USI_DAMAGE_AIR_FLY_FRONT/BACK` … |
+
+### 2.4 狀態執行模型（關鍵設計）
+
+每個狀態是一個**資料結構 + 9 個回呼**：
+
+```cpp
+struct UserUnitStateData {
+    UCHAR  stateID;              // USI_*
+    char   m_SPLevel;
+    float  m_fPowerRate;         // 技能倍率
+    CX2SkillTree::SKILL_ID m_eSkillID;
+    bool   m_bHyperState;        // 是否為狂怒狀態
+
+    GUStateCBFunc StateInit;
+    GUStateCBFunc StateStartFuture;
+    GUStateCBFunc StateStart;
+    GUStateCBFunc OnFrameMoveFuture;
+    GUStateCBFunc OnFrameMove;
+    GUStateCBFunc OnCameraMove;
+    GUStateCBFunc OnEventProcess;
+    GUStateCBFunc StateEndFuture;
+    GUStateCBFunc StateEnd;
+
+    CX2ComboAndSkillChainInfoPtr m_ptrComboAndSkillChainInfo;
+};
+typedef std::map<UCHAR, UserUnitStateData> UserUnitStateDataMap;
+```
+
+**`m_StateList` 是 `map<UCHAR, UserUnitStateData>`**，以 `stateID` 索引。
+
+### 2.5 雙緩衝時間軸（Future / Now）
+
+單位同時維護 **兩個 `FrameData`**（`m_FrameDataNow` / `m_FrameDataFuture`），
+這是**網路同步的核心**：
+
+```cpp
+void CX2GUUser::DoStateEndStartFuture() {
+    if (m_FrameDataFuture.syncData.stateChangeNum != m_FrameDataFuture.unitCondition.stateChangeNum) {
+        m_FrameDataFuture.syncData.stateChangeNum = m_FrameDataFuture.unitCondition.stateChangeNum;
+        // 1) 舊狀態 StateEndFuture()
+        // 2) 切到新狀態 m_StateList[nowState]
+        // 3) 新狀態 StateStartFuture()
+    }
+}
+void CX2GUUser::DoStateEndStart() { /* 同上的 Now 版 */ }
+void CX2GUUser::DoFrameMoveFuture() {
+    if (m_FutureStateData.OnFrameMoveFuture) ... else CommonFrameMoveFuture();
+    if (m_FutureStateData.OnEventProcess) m_FutureStateData.OnEventProcess();
+}
+void CX2GUUser::DoFrameMove() {
+    if (m_NowStateData.OnFrameMove) ... else CommonFrameMove();
+}
+```
+
+**語意**：
+
+| 時間軸 | 用途 |
+|---|---|
+| **Future** | 伺服器已確認、客戶端「預測」的下一狀態（領先） |
+| **Now** | 實際渲染/顯示的狀態（落後 Future，用於插值與平滑） |
+
+`syncData.stateChangeNum` 與 `unitCondition.stateChangeNum` **不相等就代表該換狀態了**。
+`BeginTableByReference(stateID)` 會在呼叫回呼前把該狀態的 Lua table 推上堆疊
+（`LuaCommon/KLuaManager.cpp:498`，內部 `lua_getref(m_iLuaTableRef); lua_rawgeti(-1, iInRef_+1)`）。
+
+⇒ **新架構**：`StateMachine` 持有 `now` 與 `future` 兩個 `UnitFrameData`，
+每次 tick 先跑 `future`（輸入 → 意圖 → 狀態轉移），再讓 `now` 追趕（平滑 / 播放動畫）。
+
+### 2.6 物理參數（`PhysicParam`）
+
+```cpp
+struct PhysicParam {
+    D3DXVECTOR2 nowSpeed;      // 當前速度 X,Y
+    D3DXVECTOR2 passiveSpeed;  // 被動附加速度
+    float fDownAccel;          // 落下加速度
+    float fReloadAccel;        // 速度恢復率
+    float fGAccel;             // 重力加速度
+    float fMaxGSpeed;          // 最大落下速度 (Y)
+    float fWalkSpeed;          // 走路
+    float fRunSpeed;           // 跑步
+    float fJumpSpeed;          // 一般跳躍初速
+    float fDashJumpSpeed;      // 衝刺跳躍初速
+};
+```
+
+**重力/速度的雙重縮放（`CX2GameUnit.cpp:3216-3237`）**：
+
+```cpp
+if (g_pX2Game->GetWorld()->GetGravityAndSpeedRate() != 1.f) {
+    const float fScale = world->GetGravityAndSpeedRate();
+    float MAGIC_GRAVITY_SCALE = 0.5f;
+    if (fScale > 1.f) MAGIC_GRAVITY_SCALE = 1.5f;    // 非線性！
+
+    fReloadAccel    *= fScale;
+    fGAccel         *= fScale * MAGIC_GRAVITY_SCALE;
+    fMaxGSpeed      *= fScale * MAGIC_GRAVITY_SCALE;
+    fWalkSpeed      *= fScale;
+    fRunSpeed       *= fScale;
+    fJumpSpeed      *= fScale;
+    fDashJumpSpeed  *= fScale;
+}
+```
+
+⇒ **這個 `0.5 / 1.5` 的魔術數字必須保留**，否則重力異常的副本（某些 Boss 場地）手感會錯。
+
+---
+
+## 3. 傷害系統（`CX2DamageManager`）
+
+### 3.1 架構定位
+
+**傷害計算在客戶端**，伺服器只做「信任 + 驗證」。
+
+```
+客戶端：
+  Lua 技能資料 (DAMAGE_DATA)  ──►  SetDamageDataFromLUA(表名, fPowerRate)
+                                      ▼
+                               DamageData（~50 個欄位）
+                                      ▼
+                          CalcHitDodgePercent / 各職業加成
+                                      ▼
+                              defender->DamageReact(damageData)
+                                      ▼
+                          實際扣血 + 特效 + 擊退（客戶端）
+
+伺服器：
+  收到 EGS_*_DAMAGE_REQ ──► 驗證（等級、MP、冷卻、距離）──► 寫入 DB
+```
+
+### 3.2 列舉（實測）
+
+| 列舉 | 數量 | 說明 |
+|---|---|---|
+| `DAMAGE_TRIGGER_TYPE` | 7 | `DTT_NONE`0, `DTT_RAVEN_RAGE_ATTACK`, `DTT_EVE_THOUSAND_STAR`, `DTT_MARK_OF_COMMANDER`, `DTT_SHARP_KICK_RELATE_ACTIVE_SKILL_INCREASE_MP_RATE`, `DTT_EVE_MANEUVER_ATTACK`, `DTT_END` |
+| `DAMAGE_TYPE` | 7 | `DT_PHYSIC`, `DT_MAGIC`, `DT_MIX`, `DT_WEAPON_PHYSIC`, `DT_WEAPON_MAGIC`, `DT_WEAPON_MIX`, `DT_BUFF` |
+| `ATTACK_TYPE` | 2 | `AT_NORMAL`, `AT_SPECIAL` |
+| `HIT_TYPE` | **55** | `HT_NO_SOUND`(-1), `HT_DEFAULT`0, `HT_SWORD_SLASH`, `HT_SWORD_HIT`, `HT_ROD_*`, `HT_PUNCH_*`, `HT_KICK_*`, `HT_ARROW_*`, `HT_FIRE`, `HT_BOMB`, `HT_WOOD`, … |
+| `REACT_TYPE` | **24** | `RT_ABSORB_MAGIC`, `RT_AVOIDANCE`, `RT_BIG_DAMAGE`, `RT_BOUNDING`, `RT_CREATE_DAMAGE_EFFECT`, `RT_CREATE_EFFECT_SET`, `RT_DOWN`, `RT_DRAG_UP`, `RT_DUMMY_DAMAGE`, `RT_FLIP_DIFF_DIR`, `RT_FLIP_SAME_DIR`, `RT_FLY`, `RT_GRAPPLE`, `RT_GROGGY`, `RT_GUARD`, `RT_NEW_GRAPPLE`, `RT_NO_DAMAGE`, `RT_REFLECT`, `RT_REVENGE`, `RT_SENSOR`, `RT_SMALL_DAMAGE`, `RT_THROW`, `RT_UP` |
+| `EXTRA_DAMAGE_TYPE` | **115** | `EDT_NONE`0, `EDT_POISON`, `EDT_SLOW`, `EDT_FIRE`, `EDT_CURSE`, `EDT_SILENCE`, `EDT_LIGHTNING`, `EDT_COLD`, `EDT_FROZEN`, `EDT_STUN`, `EDT_MANA_DAMAGE`, `EDT_LEG_WOUND`, `EDT_WEAPON_BREAK`, `EDT_ARMOR_BREAK`, `EDT_TIME_BOMB`, `EDT_AGING`, … |
+| `REACTER_TYPE` | — | 攻擊者分類（決定加成表） |
+
+`HIT_TYPE` 的 55 個值同時決定「打擊音效 + 打擊粒子 + 畫面震動」（`HIT_TYPE` → 資源名的對照在 Lua）。
+
+### 3.3 `DamageData` 結構（~50 欄位，實測核心）
+
+```cpp
+struct DamageData {
+    DAMAGE_TYPE  damageType;
+    REACTER_TYPE attackerType, defenderType;
+    ATTACK_TYPE  attackType;
+    HIT_TYPE     hitType;
+    REACT_TYPE   reActType, reActResult;
+
+    Damage damage;                 // { float fPhysic, fMagic; }
+
+    bool  m_bMeleeAttack;          // 近戰?
+    bool  m_bDrain, m_bDrainMana;  // 吸血 / 吸魔
+    bool  m_bAttackAllTeam;
+    float m_fDungeonRate;          // 副本難度係數
+
+    std::vector<CX2BuffFactorPtr> m_vecBuffFactorPtr;
+    ExtraDamageData m_ExtraDamage;          // 技能附加
+    ExtraDamageData m_BufExtraDamage;       // Buff 附加
+    ExtraDamageData m_SocketExtraDamage;    // 鑲嵌附加（不疊加）
+    std::vector<ExtraDamageData> m_MultipleExtraDamage;  // 可疊加
+
+    AttackerGet attackerGet;       // 攻擊者獲得 HP/MP
+    D3DXVECTOR2 backSpeed;         // 擊退速度
+    float fForceDownValue, fGroggyTime;
+    float fHitAddMP, fHitAddHPPer;
+    float fStopTimeAtt, fStopTimeDef;
+
+    CKTDGCamera::SHAKE_TYPE m_eCameraShakeType;
+    float fCameraCrashGap, fCameraCrashTime;
+    int   clearScreen;  D3DXCOLOR clearScreenColor;
+
+    bool  bForceFly, bCanRevenge, bCanReflexMagic, bReAttack, m_bGuard, m_bPenetrate;
+    float fHitGap;
+    std::vector<HitUnit> hitUnitList;
+    D3DXVECTOR3 impactPoint;
+    std::wstring m_wstrCreateDamageEffectName, m_wstrCreateEffectSetName;
+    std::vector<std::wstring> m_vecHitParticleName;
+
+    float m_fCriticalRate, m_fRateModifier;
+    float m_fHitDamageEffectInvokeRate, m_fHitDamageEffectDamageRate;
+    bool  m_bIgnoreDefence, m_bNoMiss, m_bNoBuff;
+};
+```
+
+⇒ **`DamageData` 是「一次攻擊的完整意圖」**，包含傷害、控制、特效、鏡頭震動。
+新架構應保持為一個 immutable 的 `DamageEvent`，由 `DamageSystem` 消費。
+
+### 3.4 命中/閃避公式（`CalcHitDodgePercent`）
+
+```cpp
+// 命中率 = (100 + 攻擊者額外命中) - 防禦者閃避
+float fDefenderEvadeRate = pDefender->GetAvoidancePercent() + fExtraEvadeRate - 1.0f;
+float fHitRate = fAttackerHitRate - fDefenderEvadeRate;
+
+// 各職業技能加成（例：Chung Deadly Chaser 的 SA_ACCURACY_PERCENT_ABS）
+if (attackerClass == UC_CHUNG_DEADLY_CHASER) {
+    fHitRate += skillTemplet->GetSkillAbilityValue(SA_ACCURACY_PERCENT_ABS, skillLevel);
+}
+
+// 判定
+if (pDefender->GetRandomFloat(CKTDXRandomNumbers::SRO_HIT_DODGE) > fHitPercent) {
+    bMiss = true;
+}
+```
+
+**特殊規則（必須保留）**：
+
+1. `NOMISS_REVENGE`：反擊視窗內（`fRevengeStartTime < animTime < fRevengeEndTime` 且 `bAttackerFront`）→ 必定命中。
+2. `RT_ABSORB_MAGIC` / `GetVecReflectMagicByBuffPtr()` 非空 → 必定命中。
+3. `m_bNoMiss`（Raven 技能）→ 強制 100%。
+4. `m_fHpPercentUp > 0 || m_fMpPercentUp > 0`（吸血流派）→ **跳過閃避判定**。
+
+### 3.5 附加傷害（`ExtraDamageData::GetCalcPerDamage`）
+
+**每種 `EDT_*` 有固定的「每秒基礎傷害」**（硬編碼）：
+
+| 類型 | 基礎每秒傷害 |
+|---|---|
+| `EDT_POISON` | 80.0 |
+| `EDT_FIRE` | **145.0** |
+| `EDT_COLD` | 60.0 |
+| `EDT_LEG_WOUND` | 82.0 |
+
+接著依等級縮放：
+
+```cpp
+if (m_iLevel < 0) return m_DamagePerSec;          // 固定值
+int iLevel = (m_iLevel == 0) ? (unitLevel + m_iAddLevel) : m_iLevel;
+iLevel -= 1;
+if (iLevel < 0) return m_DamagePerSec;
+
+// PvP 自由/正式/錦標賽：不縮放
+// PvP 其他頻道：每級 +2%（iLevel × 0.1 倍）
+// 副本：每級 +20%
+fPerDamage = fPerDamage + fPerDamage * 0.2f * (PvP ? iLevel * 0.1f : iLevel);
+
+// 抗性
+fPerDamage *= (1.f - fResist / CX2EnchantItem::EAR_MAX_VALUE);
+```
+
+⇒ **三個常數分支**（PvP 正式 / PvP 非正式 / 副本）× **四個基礎值**，必須逐一保留。
+
+### 3.6 萬用劍系統（`ELS_WAY_OF_SWORD`，Elsword 專屬）
+
+```cpp
+enum WAY_OF_SWORD_TYPE {
+    WST_NONE, WST_VIGOR_NORMAL, WST_VIGOR_ACTIVE, WST_VIGOR_SPECIAL,
+    WST_DESTRUCTION_NORMAL, WST_DESTRUCTION_ACTIVE, WST_DESTRUCTION_SPECIAL,
+};
+```
+
+兩條能量條（Vigor / Destruction），每次攻擊依 `wayOfSwordType` 累積點數，
+狀態值 `iWayOfSwordState`（`-2` … `+2`）決定加成幅度。
+係數來自 `m_WayOfSwordConstTable`（6 個 float，由 Lua 載入）。
+
+### 3.7 `CX2DamageEffect`（傷害特效）
+
+```
+EFFECT_TYPE   { DEET_NONE, DEET_BASIC }
+POSITION_TYPE { DEPT_BONE, DEPT_UNIT_BONE, DEPT_IMPACT_POINT, DEPT_POS, DEPT_DIE_POS }
+UNIT_SELECT   { DEUS_ALL, DEUS_FOCUS, DEUS_MY }
+LOCK_ON_TYPE  { LOT_NONE, LOT_POS_BLACK_HOLE, LOT_UID_BLACK_HOLE, LOT_POS_VECTOR,
+                LOT_UID_VECTOR, LOT_NEARST_UID_VECTOR, LOT_NEARST_UID_VECTOR_IN_RANGE,
+                LOT_UID_BONE_POS }
+DAMAGE_EFFECT_TYPE { DET_NONE(-1) … DET_SEED_OF_RUIN_GROUND(14) }   // Rena Night Watcher
+```
+
+`ParticleData`（每個特效可帶多個粒子）：
+
+```cpp
+struct ParticleData {
+    POSITION_TYPE posType;
+    wstring particleName, boneName;
+    bool  bApplyRotate, bForceDie, bForceDieHit;
+    int   triggerCount;
+    float triggerTime, fEventTime;
+    float fOffsetX, fOffsetY, fOffsetZ;
+    D3DXVECTOR3 vScale, vMoveAnglePerFrame, vRotateAngleDegree;
+    bool  bTrace, bTraceMore, bApplyRotatedOffset, bUseGlobalTime, bTraceDefenderUnit;
+    bool  bScaleByMainEffectScaleY;
+};
+```
+
+⇒ 粒子系統是「**資料描述 + 引擎播放**」，`ParticleData` 只是參數袋。
+
+---
+
+## 4. 場景與地形（`CX2World`）
+
+### 4.1 職責
+
+```cpp
+class CX2World {
+    HRESULT OnFrameMove( double fTime, float fElapsedTime );
+    void AddWorldObject(CX2WorldObject*);
+    void RemoveWorldObject(CX2WorldObject*);
+    void SetFogWorld(...); void ToggleFog(bool);
+    void SetLookAt(D3DXVECTOR3); void SetEye(D3DXVECTOR3);
+    void SetDistanceColor(bool);
+    void AddSyncObject(CX2WorldObject*);   // 同步物件（非單位，如移動平台）
+    void FrameMoveSyncObject(float fx, float fy);
+    void PlayEffectBGM(bool); void Play3DEffectBGM(bool);
+    void SetGravityAndSpeedRate(float);
+};
+```
+
+### 4.2 線性地圖（`KTDGLineMap`）
+
+3D 場景**不是** mesh-based 碰撞，而是「**線段圖**」：
+
+```cpp
+enum LINE_TYPE {
+    LT_NORMAL, LT_WALL, LT_POTAL, LT_HOLE, LT_JUMP_UP_REL, LT_JUMP_UP_ABS,
+    LT_BUNGEE, LT_MONSTER_ROAD, LT_UNIT_ROAD, LT_OTHER_ROAD, LT_CLIFF,
+};
+```
+
+每條線的屬性（見 `04_assets.md` §7）：
+
+| 欄位 | 意義 |
+|---|---|
+| `LINE_TYPE` | 線的種類 |
+| `ENABLE` | 是否啟用 |
+| `POTAL_GROUP` | 傳送門群組 |
+| `STOP_FACTOR` | 停下時的摩擦 |
+| `DUST_TYPE` | 腳步塵埃類型 |
+| `BEFORE_LINE` / `NEXT_LINE` | 前後連接線（形成圖） |
+| `CAN_DOWN` | 能否從上面落下 |
+| `LINE_SET` | 所屬線集 |
+| `SPEED` | 輸送帶速度 |
+| `JUMP_SPEED_X/Y` | 彈跳速度 |
+| `TELEPORT_LINE` | 傳送到哪條線 |
+| `MONSTER_ALLOWED` / `CAN_PASS` | 怪物可否通行 |
+| `CLIFF_HEIGHT` | 懸崖高度 |
+| `CAMERA_INDEX` | 對應的鏡頭設定 |
+
+**單位的位置 = (所在線段索引, 沿線的參數 t, 離線的高度 y)**。
+`SetPositionOnLine(vPosition, iLineIndex)` 是把 3D 座標投影回線段的唯一入口。
+
+### 4.3 鏡頭（`CameraData`）
+
+每張地圖有多個 `CameraData`（由 `CAMERA_INDEX` 索引），包含：位置、LookAt、FOV、
+`SHAKE_TYPE`（震動模式）。`CameraCrashGap / CameraCrashTime` 是「螢幕撞擊」參數。
+
+### 4.4 空間分割（`SectorID`）
+
+```cpp
+// SectorID = int32 X | Y | Z
+#define SECTOR_X 0x00ff0000
+#define SECTOR_Y 0x0000ff00
+#define SECTOR_Z 0x000000ff
+#define MAX_SECTOR 255
+```
+
+⇒ 場景被切成 256³ 的格子（實際只用很小的範圍），物件註冊到所屬格子以加速查詢。
+
+### 4.5 碰撞（`CKTDXCollision`）
+
+```cpp
+enum CollisionType { CT_LINE = 0, CT_SPHERE, CT_GUARD };
+struct CollisionData {
+    wstring m_Name;
+    bool m_bEnable;
+    CollisionType m_CollisionType;
+    wstring m_FrameName, m_FrameNameLineEnd;   // 綁到哪根骨骼（線段需要兩端）
+    D3DXMATRIX *m_pCombineMatrix, *m_pCombineMatrixLineEnd;
+    D3DXMATRIX *m_pTransformMatrix, *m_pTransformMatrixLineEnd;
+    D3DXMATRIX *m_pBaseMatrix, *m_pBaseMatrixLineEnd;
+    D3DXVECTOR3 m_Offset, m_OffsetLineEnd;
+    float m_fRadiusScale, m_fRadius;
+    CKTDXDevice* m_pDeviceMesh;     // 只有 CT_GUARD 才用 mesh
+};
+```
+
+⇒ **三種碰撞**：線（長條攻擊判定）、球（身體/拳頭）、盾（精確 mesh，用於格擋）。
+`CT_SPHERE` 的 `m_fRadiusScale` 用於「變大變小」（如巨人化藥水）。
+
+---
+
+## 5. NPC AI（`CX2NPCAI`）
+
+```cpp
+enum NPC_AI_TYPE {
+    NAT_NORMAL,     // 一般怪物（主動）
+    NAT_ALLY,       // 友方 NPC（召喚物、護衛）
+    NAT_NO_BRAIN,   // 無腦（木樁、裝飾）
+    NAT_FIELD,      // 領域型（村莊 NPC）
+};
+```
+
+AI 分三層：
+
+1. **感知**：`RT_SENSOR`（`REACT_TYPE`）決定 AI 何時「發現」玩家。
+2. **決策**：每個怪物在 Lua 有一組 `OnFrameMove` 狀態回呼（與玩家同一套 9 回呼機制）。
+3. **動作**：透過 `CX2Game::CreateNPCReq(...)` / 攻擊 API 執行。
+
+⇒ **怪物 AI 也是資料驅動的**：`NPCTemplet.lua` 定義數值，狀態機由共用引擎跑，
+個別 Boss 的特殊行為寫在 `DungeonData.lua` / 專屬 Lua 中。
+
+---
+
+## 6. DX9 渲染 → WebGPU 對應
+
+### 6.1 裝置層（`KTDXDevice` 家族）
+
+| 類別 | 職責 | WebGPU 對應 |
+|---|---|---|
+| `CKTDXDevice` | 抽象基底 | `interface RenderDevice` |
+| `CKTDXDeviceTexture` | 載入 `.tga/.dds/.bmp`，`D3DXCreateTextureFromFileInMemoryEx` | `GPUTexture` + `createImageBitmap` |
+| `CKTDXDeviceXMesh` | `.x` mesh | `GPUBuffer` + `GPURenderPipeline` |
+| `CKTDXDeviceXSkinMesh` | KSM 骨骼動畫 mesh | `GPUBuffer` + skinning compute/shader |
+| `CKTDXDeviceRenderTargetTexture` | 離屏渲染 | `GPUTexture` (RENDER_ATTACHMENT) |
+| `CKTDXDeviceXET` | `.xet` 貼圖變換 | uniform buffer 更新 |
+
+### 6.2 著色器（`.fx` 原始碼在倉庫內）
+
+`X2Viewer/dat/System/FX/` 有 **三個 `.fx`**（共 1,647 行），是**完整的 HLSL 原始碼**：
+
+| 檔案 | 行數 | 內容 |
+|---|---|---|
+| `XRenderer.fx` | 563 | 一般 mesh 渲染 |
+| `XSkinRenderer.fx` | **946** | 骨骼動畫渲染（12 個 technique） |
+| `GCSkin.fx` | 138 | 簡化版 |
+
+**`XSkinRenderer.fx` 的 12 個 technique（實測）**：
+
+```
+REAL_COLOR            — 基礎貼圖 × 頂點色
+CARTOON_BLACK_EDGE    — 卡通著色 + 黑邊（2 pass）
+CARTOON_COLOR_EDGE    — 卡通著色 + 彩邊（2 pass）
+CARTOON               — 純卡通
+BLACK_EDGE            — 純黑邊
+COLOR_EDGE            — 純彩邊
+LIGHT_FLOW_WORLD_X/Y/Z/POINT  — 世界座標流光
+LIGHT_FLOW_LOCAL_X/Y/Z/POINT  — 局部座標流光
+```
+
+**頂點格式**（`VS_INPUT`）：
+
+```hlsl
+struct VS_INPUT {
+    float4 Pos          : POSITION;
+    float3 BlendWeights : BLENDWEIGHT;
+    float4 BlendIndices : BLENDINDICES;   // 注意：4 個 index，但只有 3 個 weight
+    float3 Normal       : NORMAL;
+    float3 Tex0         : TEXCOORD0;
+};
+```
+
+**頂點著色器陣列（為了繞過 DX9 的常數暫存器限制）**：
+
+```hlsl
+VertexShader vsArrayRealColor11[5] = {
+    compile vs_1_1 VertRealColor(),              // 0 骨骼（靜態）
+    compile vs_1_1 VertSkinningRealColor(1),     // 1 骨骼
+    compile vs_1_1 VertSkinningRealColor(2),     // 2 骨骼
+    compile vs_1_1 VertSkinningRealColor(3),     // 3 骨骼
+    compile vs_1_1 VertSkinningRealColor(4),     // 4 骨骼
+};
+// technique 內：VertexShader = ( vsArrayRealColor11[ CurNumBones ] );
+```
+
+⇒ **DX9 的 vs_1_1 只有 96 個常數暫存器，一個 4×4 矩陣吃 4 個，
+所以 20 根骨骼的 palette 塞不進單一 shader**。解法是「每個骨骼數編譯一份 shader，用陣列索引」。
+
+**WebGPU 完全不需要這個技巧**：`@group(0) @binding(0) var<uniform> palette: array<mat4x4f, 20>;`
+直接用 storage buffer + 迴圈。
+
+**標準常數**：
+
+```hlsl
+float4x4 amPalette[MATRIX_PALETTE_SIZE_DEFAULT];   // 26（fx 內預設）
+float4x4 g_mWorld, g_mViewProj, g_mWorldViewProj;
+float4   g_Color, g_LightPos, g_OutLineColor, g_LightFlowPoint, g_TexOffSet01;
+float    g_fOutLineWide, g_fLightFlowImpact, g_fLightFlowWide;
+float    g_fTexOffSet2X, g_fTexOffSet2Y;
+```
+
+> ⚠️ **兩個 palette 大小**：`KTDXDeviceXSkinMesh.h` 定義 `MATRIX_PALETTE_SIZE_DEFAULT 20`，
+> 而 `XSkinRenderer.fx` 內的 `#ifndef` 預設是 **26**。
+> 實際編譯時由 C++ 端傳入 `20`（`grep` 只有 header 一處 `#define`）。
+> 新架構取 **20**，並在載入時驗證 `KSMHeader` 的 `numFrames ≤ 20`（超過就拆分批次）。
+
+### 6.3 固定功能管線（`D3DXCreateEffect` 的混合模式）
+
+`.fx` 的 pass 裡有大量的 **DX8/9 固定功能狀態**（不是 shader）：
+
+```
+AlphaOp[0] = Modulate; AlphaArg1[0] = Texture; AlphaArg2[0] = Diffuse;
+ColorOp[0] = Modulate; ColorArg1[0] = Texture; ColorArg2[0] = Diffuse;
+ColorOp[1] = Modulate; ColorArg1[1] = Current; ColorArg2[1] = Texture;  // 第二層貼圖
+AddressU[1] = Clamp;
+AlphaBlendEnable = True; SrcBlend = Zero; DestBlend = Zero; CullMode = CW;   // 黑邊 pass
+```
+
+⇒ 這些是 **texture stage state**，WebGPU 沒有對應物，必須轉成：
+- `ColorOp/AlphaOp = Modulate` → fragment shader 內的 `texture * diffuse`
+- 多層 `Texture` → 多個 `@binding` sampler + 手動乘
+- `AddressU/V = Clamp` → `GPUSampler.addressModeU = 'clamp-to-edge'`
+- `SrcBlend=Zero, DestBlend=Zero` → 「只寫 stencil / 只寫深度」的特殊管線（黑邊輪廓用）
+
+### 6.4 卡通著色與黑邊（重點美術特徵）
+
+艾爾之光是**卡通渲染**：
+
+1. **Main pass**：`CARTOON` technique，`Diffuse = 量化過的光照`（階梯式，不是平滑）。
+2. **Edge pass**：`BLACK_EDGE` technique，
+   - `CullMode = CW`（**反向剔除**，只畫背面）
+   - 頂點著色器把頂點沿法線外推 `g_fOutLineWide`
+   - `SrcBlend = Zero, DestBlend = Zero` → 只寫「顏色為黑」但不混合
+
+⇒ WebGPU 需要**兩個 draw call**（或 geometry shader 模擬，但 WebGPU 無 GS ⇒ 只能兩 pass 或預先展開背面）。
+
+### 6.5 渲染管線對照表
+
+| DX9 | WebGPU |
+|---|---|
+| `IDirect3DDevice9::DrawIndexedPrimitive` | `pass.drawIndexed(n, 1, 0, 0, 0)` |
+| `SetVertexDeclaration` | `GPUVertexBufferLayout` |
+| `SetStreamSource` | `setVertexBuffer(slot, buf)` |
+| `SetIndices` | `setIndexBuffer(buf, 'uint16'|'uint32')` |
+| `SetTexture(stage, tex)` | `setBindGroup(group, bg)` |
+| `SetVertexShaderConstantF` | uniform / storage buffer |
+| `D3DXCreateEffectFromFile` | 離線編譯 WGSL（建置期） |
+| `BeginScene/EndScene` | `encoder.beginRenderPass()` |
+| `Present` | `device.queue.submit([cb]);` |
+| `AlphaBlendEnable` | `target.blend` |
+| `CullMode` | `primitive.cullMode` |
+| `ZEnable/ZWriteEnable` | `depthStencil.depthCompare/depthWriteEnabled` |
+| `TextureStageState` | fragment shader 手動實作 |
+| `D3DXMatrixMultiply` | `mat4` 乘法（保留**左手座標系**！） |
+
+⚠️ **座標系**：D3D 是左手座標 + `[0,1]` 深度範圍；WebGPU 用右手座標 + `[0,1]` 深度。
+轉換方式：**投影矩陣乘一個 `diag(1,1,-1,1)`，並反轉面剔除方向**。
+
+---
+
+## 7. GUI 系統（`KTDGUI*`，40 個類別）
+
+`KTDXLIB/KTDGUI*.h` 有 **40 個** GUI 類別。這是一套**自製的即時模式 GUI**，
+不是 Windows 控制項：
+
+| 類別 | 用途 |
+|---|---|
+| `CKTDGUIObject` | 基底 |
+| `CKTDGUIDialog` / `CKTDGUIDialogManager` | 對話框 |
+| `CKTDGUIButton` / `CKTDGUICheckBox` / `CKTDGUIRadioButton` | 按鈕 |
+| `CKTDGUIEditBox` | 輸入框 |
+| `CKTDGUIListBox` / `CKTDGUIComboBox` | 清單 |
+| `CKTDGUIScrollBar` | 捲軸 |
+| `CKTDGUITextBox` / `CKTDGUIRichTextBox` | 文字 |
+| `CKTDGUIProgressBar` | 進度條 |
+| `CKTDGUITab` | 分頁 |
+| `CKTDGUIAniButton` | 動畫按鈕 |
+| `CKTDGUIImageBox` | 圖片框 |
+| `CKTDGUISliderBar` | 滑桿 |
+| `CKTDGUIFreeTypeFont` | FreeType 字型 |
+
+**UI 定義在 Lua**：`DLG_*.lua`（如 `DLG_Cash_Shop_Mainpage.lua`）描述每個面板的
+控制項位置、尺寸、貼圖、事件。`CX2UIManager` 有 **~48 個 `UI_MENU_*`** 面板：
+`UI_MENU_INVEN`、`UI_MENU_SKILL`、`UI_MENU_QUEST_NEW`、`UI_MENU_GUILD`、
+`UI_MENU_PERSONAL_SHOP`、`UI_MENU_MANUFACTURE`、`UI_MENU_PET_LIST`、
+`UI_MENU_RANKING_INFO`、`UI_MENU_WEDDING_EVENT_LETTER`…
+
+⇒ **新架構的 UI 選擇**：
+
+| 方案 | 優點 | 缺點 |
+|---|---|---|
+| **HTML/CSS overlay**（React/Svelte） | 開發快、可無障礙、文字排版好 | 與 3D 混合（如血條跟隨角色）需手動同步 |
+| **Canvas2D overlay** | 完全控制、可直接讀 DLG Lua 座標 | 全部自己畫（文字、捲軸、輸入框） |
+| **WebGPU in-world UI** | 效能最好 | 開發最慢 |
+
+**建議：混合** —— 主面板（背包、技能、商店）用 HTML/CSS；
+世界內 UI（血條、傷害數字、名稱）用 WebGPU sprite batch。
+
+**`DLG_*.lua` 的再利用**：這些檔案是「座標 + 貼圖 + 事件名」的宣告式資料，
+可以寫一個轉換器把 `DLG_*.lua` → JSON → styled-components / CSS。
+
+---
+
+## 8. 客戶端 Lua（913 個檔案）
+
+**實測**：`X2Lib/*.cpp` 內引用了 **914 個不同的 `.lua` 檔名**。
+這些 Lua **不在倉庫中**，全部打包在 `dataXXX.kom` 裡。
+
+分類：
+
+| 前綴 | 數量（約） | 用途 |
+|---|---|---|
+| `DLG_*` | ~400 | UI 面板定義 |
+| `Config_*` | 40+ | 各地區/環境的設定（`Config_TW_SERVICE.lua` 等） |
+| `*_SKILL.lua` / `SkillData.lua` | ~20 | 技能定義 |
+| `ITEM_*` / `Item.lua` | ~10 | 道具 |
+| `Dungeon_*` / `Map*.lua` | ~30 | 地圖與副本 |
+| `Effect_*` / `Particle_*` | ~50 | 特效 |
+| 角色職業（`ELSWORD_*.lua`、`ARA_MARTIAL_ARTIST.lua`…） | ~30 | 職業專屬連段/狀態 |
+| 其他 | 剩餘 | 雜項 |
+
+**`Config_<REGION>_<ENV>.lua` 的完整矩陣**（實測）：
+
+```
+Config.lua
+Config_SERVICE.lua          Config_TEST.lua          Config_INTERNAL.lua
+Config_TW_SERVICE.lua       Config_TW_TEST.lua       Config_TW_INTERNAL.lua
+Config_HK_SERVICE.lua       Config_HK_TEST.lua       Config_HK_INTERNAL.lua
+Config_JP_SERVICE.lua       Config_JP_OPENTEST.lua   Config_JP_INTERNAL.lua
+Config_US_SERVICE.lua       Config_US_TEST.lua       Config_US_INTERNAL.lua
+Config_CN_SERVICE.lua       Config_CN_TEST.lua       Config_CN_INTERNAL.lua
+Config_BR_SERVICE.lua       Config_BR_OPEN_TEST.lua  Config_BR_INTERNAL.lua
+Config_TH_SERVICE.lua       Config_TH_TEST.lua       Config_TH_INTERNAL.lua
+Config_ID_SERVICE.lua       Config_ID_OPEN_TEST.lua  Config_ID_INTERNAL.lua
+Config_PH_SERVICE.lua       Config_PH_OPEN_TEST.lua  Config_PH_INTERNAL.lua
+Config_IN_SERVICE.lua       Config_IN_TEST.lua       Config_IN_INTERNAL.lua
+Config_EU.lua               Config_EU_TEST.lua       Config_EU_INTERNAL.lua
+```
+
+⇒ **36 個組態檔**，`<REGION>_<ENV>` 兩軸。新架構用一份 JSON schema + 環境變數覆蓋，
+不再需要 36 個檔案。
+
+---
+
+## 9. 音效（`CKTDXSound`）
+
+- 載入 `.ogg`（資產庫有 135 個），透過 `DirectShow` / `OggVorbis`。
+- `KTDXLIB` 內有 `CKTDXSound`、`CKTDXSoundManager`、`CKTDXSound3D`。
+- 3D 音效（`Play3DEffectBGM`）使用距離衰減 + 都卜勒。
+
+**WebGPU 版**：`AudioContext` + `PannerNode`。
+Safari 不支援 OGG ⇒ 需 `ffmpeg` 預轉 `.m4a`（見 `04_assets.md` §8）。
+
+---
+
+## 10. 網路層（客戶端側）
+
+| 檔案 | 職責 |
+|---|---|
+| `X2UDPPacket.h`（1,461 行） | UDP 封包定義（P2P / 房間同步） |
+| `X2FrameUDPPack.h` | UDP 打包/解包 |
+| `X2ServerPacket.h/.cpp` | TCP 封包收發 |
+| `X2ServerEvent.h/.cpp` | 伺服器事件處理分派 |
+| `X2SimpleEncryption.h/.cpp` | 封包簡單加密 |
+
+**雙通道**：
+
+| 通道 | 協定 | 用途 |
+|---|---|---|
+| **TCP** | 自訂長度前綴 + DES 記錄框 | 登入、大廳、商店、DB 操作 |
+| **UDP** | 自訂 frame（`USHORT totalLen`） | 戰鬥即時同步（位置、動作） |
+
+戰鬥中每個單位的同步資料是 **`KDYNAMIC_UNIT_USER_SYNC`** 位元欄位集
+（`nowState`, `nowAction`, `stateChangeNum`, `PosX/Y/Z`, `lastTouchLineIndex`,
+`HP`, `MP`, `EncodedData`, `CannonBall`, `RandomTableIndex`, `HitCount`, `HittedCount`,
+`NumOfDeBuff`, `RelativePos`），見 `03_packets.md`。
+
+⇒ **新架構**：WebSocket（TCP 等價）+ WebTransport/WebRTC DataChannel（UDP 等價）。
+**必須保留**：位元欄位語意、`stateChangeNum` 遞增規則、`EncodedData` 的 4 個旗標。
+
+---
+
+## 11. 主迴圈
+
+### 11.1 舊架構
+
+```
+WinMain
+ └─ CKTDXApp::Run
+     ├─ PeekMessage → MsgProc
+     ├─ CX2Main::OnFrameMove(fTime, fElapsedTime)
+     │    ├─ switch (m_pNowState) → m_pNowState->OnFrameMove(...)
+     │    ├─ 網路輪詢（TCP/UDP）
+     │    └─ 反作弊檢查
+     └─ CX2Main::OnFrameRender()
+          ├─ m_pNowState->OnFrameRender()
+          └─ Present()
+```
+
+- `fElapsedTime` 是**未夾限**的實際經過時間（沒有 `min(dt, 1/30)` 之類的保護）。
+- 沒有固定時間步長；所有邏輯都是可變 dt。
+- 幀率由 `Present` 的 vsync 決定（或無限制）。
+
+### 11.2 WebGPU 版
+
+```ts
+// 主迴圈
+let last = performance.now();
+function frame(now: number) {
+  const dt = Math.min((now - last) / 1000, 1 / 20);   // 夾限 50 ms（防跳格）
+  last = now;
+
+  input.beginFrame();
+  scenes.current.update(dt);        // 邏輯
+  net.poll();                       // 收封包 → 事件佇列
+  events.flush();                   // 處理事件（可能切場景）
+
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginRenderPass({ colorAttachments: [...] });
+  scenes.current.render(pass, dt);
+  pass.end();
+  device.queue.submit([enc.finish()]);
+
+  input.endFrame();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+**關鍵差異**：
+
+| 項目 | DX9 版 | WebGPU 版 |
+|---|---|---|
+| 時間步長 | 可變且未夾限 | 可變但夾限 50 ms |
+| 事件處理時機 | `MsgProc` 隨時插隊 | 幀邊界統一 flush（避免重入） |
+| 資源重建 | 裝置遺失時 `OnLostDevice/OnResetDevice` | WebGPU 天然處理（`device.lost` promise） |
+| 多螢幕 | 只支援一個 | ResizeObserver 支援任意尺寸 |
+
+---
+
+## 12. 不可移植的部分（必須替換）
+
+| 系統 | 檔案/位置 | 處理方式 |
+|---|---|---|
+| **HackShield**（AhnLab） | `HShield/`、`SERV_HACKING_TOOL_LIST` 大量 `#ifdef` | 全部丟棄；改為伺服器端統計驗證 |
+| **XTRAP** | `XTRAP/` | 同上 |
+| **XignCode** | `IGA/` | 同上 |
+| **Themida / VMProtect** | `ELSWORD_VIRTUALIZER_START` 巨集 | 丟棄（Web 無需） |
+| **Nexon 帳號 / 計費** | `OnlyGlobal/`（JP/ID 等） | 抽象成 `AuthProvider` / `BillingProvider` 介面 |
+| **Steam** | `Steamworks/` | 可選整合（`steamworks.js`） |
+| **RegKey 儲存** | `RegSetValueEx` 設定 | `localStorage` / IndexedDB |
+| **檔案系統路徑** | `C:\...`、`GetPullPath` | 全部走 `KomArchive` 虛擬路徑 |
+| **Win32 視窗 | `HWND`、`MsgProc` | DOM / `canvas` |
+| **IME（韓文/中文輸入）** | `ImmGetContext` 等 | `compositionstart/update/end` 事件 |
+| **多執行緒** | `_beginthreadex`、`CRITICAL_SECTION` | Web Worker + `SharedArrayBuffer`（或單執行緒） |
+
+---
+
+## 13. 重寫策略
+
+### 13.1 分層順序（由下往上）
+
+```
+1. 資產層     KomArchive → 解析器（.x / KSM / .tet / .xet / .ess / .ogg）
+2. 渲染層     WebGPU device → mesh pipeline → skinning → 卡通+黑邊 → 粒子
+3. 場景層     SceneManager → 各 Scene（Village / Dungeon / PvP / Result）
+4. 單位層     Unit → GameUnit → GUUser（8 職業）/ GUNPC（AI）
+5. 戰鬥層     DamageSystem → BuffSystem → SkillSystem
+6. UI 層      HTML overlay + 世界內 sprite UI
+7. 網路層     WebSocket（TCP）+ WebTransport（UDP 等價）
+```
+
+每一層都可以**獨立運作**（只要有 mock 上層）：渲染層可以用假 mesh 開發，
+單位層可以用假網路開發。
+
+### 13.2 第一階段里程碑（可玩 = 能在魯本村走動）
+
+1. 載入 `data000.kom`（或對應村莊 KOM）。
+2. 解析 `FieldData.lua` 的 `VMI_RUBEN` → 建出 tile 與邊界。
+3. 解析該村莊的 `.x` 地形 mesh → 上傳 GPU。
+4. 載入 Elsword 的 KSM + 動畫 → 播放 `USI_WAIT` / `USI_WALK`。
+5. 實作 `LineMap` 的線段碰撞 → 能走路、跳、上下平台。
+6. 卡通著色 + 黑邊。
+
+### 13.3 第二階段（能打 = 單人副本）
+
+1. UDP 等價通道 + `KDYNAMIC_UNIT_USER_SYNC` 收發。
+2. `DamageData` 全套 + `CalcHitDodgePercent`。
+3. NPC AI 基礎（`NAT_NORMAL`）。
+4. 掉落與結算畫面。
+
+### 13.4 第三階段（能玩 = 完整）
+
+1. PvP / 戰場。
+2. 技能樹 / 道具 / 商店 / 任務。
+3. 寵物、結婚、公會。
+
+---
+
+## 14. 效能預算（目標）
+
+| 項目 | 目標 |
+|---|---|
+| 幀率 | 60 fps @ 1080p（中階獨顯） |
+| draw call / 幀 | < 800 |
+| 頂點 / 幀 | < 2M |
+| 記憶體 | < 1.5 GB（含資產快取） |
+| 首次可操作（村莊） | < 8 秒（光纖）；< 20 秒（4G） |
+| 副本切換 | < 3 秒 |
+| `EnterDungeon` → 第一個可渲染幀 | < 1.5 秒 |
+
+**實作重點**：
+
+1. **Instancing**：同種怪物（一個副本內常 10–30 隻）用 instanced draw。
+2. **Frustum culling**：用 `SectorID` 的格子做粗剔除。
+3. **LOD**：KSM 的 `numFrames` 分層，遠處只畫主體。
+4. **紋理圖集**：卡通著色的貼圖多為小圖（128–256 px），合併成 array texture。
+5. **骨骼動畫**：palette 用 storage buffer（20 × 64 B = 1,280 B/單位），
+   同材質的單位可批次上傳。

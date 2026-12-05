@@ -1,0 +1,844 @@
+# 05 — 遊戲資料：ScriptData、ServerResource、`CXSL*`
+
+本卷說明「遊戲的所有數值從哪裡來、以什麼結構存在、如何載入」。
+
+## 0. 最重要的一件事
+
+**伺服器的所有遊戲數值都不在 C++ 裡。**
+
+實測：`KncWX2Server` 只以 `RegScriptName("X.lua")` 註冊 **100 個不同的 Lua 資料表**，
+全部由 `ServerResource/` 載入；C++ 只有「解析器 + 索引 + 查詢」。
+新增一把武器、改一個技能係數、調整掉落率，全部是改 Lua（或改 Excel 再匯出 Lua）。
+
+⇒ **重寫時，資料層的忠實度比程式碼結構更重要**。只要能正確讀這 100 個 Lua，數值行為就自動正確。
+
+---
+
+## 1. 兩套並行的資料來源
+
+| 來源 | 位置 | 角色 |
+|---|---|---|
+| **企劃 Excel / Access** | `ScriptData/`（81 MB，30 個檔） | 人工編輯的**權威來源**（source of truth） |
+| **執行期 Lua** | `KncWX2Server/ServerResource/`（75 個 `.lua` + 6 個語系目錄） | 伺服器實際載入的**產物** |
+| **客戶端 Lua** | 打包在 `dataXXX.kom` 內（`Item.lua`、`SkillData.lua`、`DLG_*.lua` 等 913 個） | 客戶端顯示用 |
+
+流程（推得，因為匯出器不在原始碼中）：
+
+```
+ScriptData/*.xls(x)
+      │  每個 xls 都有一個空的 "Gen Script" sheet + "CODE" 欄位
+      │  （用來產生 lua 的 `ITEM_TYPE["IT_WEAPON"]` 這類列舉字面值）
+      ▼
+   [Excel VBA 巨集]        ← 未包含在原始碼倉庫
+      ▼
+ServerResource/*.lua  ──► 伺服器（CXSL* 解析）
+      └──────────────► 打包進 dataXXX.kom ──► 客戶端（lua_tinker 解析）
+```
+
+⚠️ **`ScriptData/*.xls` 內沒有 VBA 專案、也沒有匯出器執行檔**（實測 `grep -rn "Gen Script"` 在原始碼中 0 命中）。
+⇒ 重寫時**不能依賴 Excel 匯出流程**；必須把 `ServerResource/*.lua` 當成權威輸入，
+Excel 只用於「人類可讀的對照」與「批次編輯」。
+
+---
+
+## 2. `ServerResource/` 完整清單（100 個註冊的 Lua）
+
+以下為 `RegScriptName("...")` 的實測去重清單（100 個）。按功能分組：
+
+> ### ⚠️ 關鍵事實：100 個裡只有 **64 個**在 `ServerResource/`，另 **36 個從客戶端 `dat/Script` 載入**
+>
+> 實測比對：`RegScriptName("X.lua")` 的 100 個名字中，
+> **64 個**存在於 `KncWX2Server/ServerResource/`，**36 個不存在**。
+>
+> 原因在 `KncWX2Server/Common/KAutoPath.cpp`：Lua 的搜尋路徑是**一組目錄**，
+> 由 `config_gs_<TAG>.lua` 的 `SimLayer:AddPath(...)` 建立，`GetPullPath()` 回傳**第一個存在的**：
+>
+> ```lua
+> -- config_gs_TW_SERVICE.lua:96-97
+> SimLayer:AddPath( "C:\\ELS_Server\\ServerResource" )   -- server script   ← 優先
+> SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )     -- client script   ← fallback
+> ```
+>
+> `GetPullPath()`（`KAutoPath.cpp:57`）依序 `fopen` 每個目錄，第一個成功的就回傳。
+> ⇒ **伺服器與客戶端共用同一批資料檔**；`ServerResource/` 只放「伺服器專屬或已客製化」的檔案，
+> 其餘（`Item.lua`、`SkillData.lua`、`NPCTemplet.lua`、`NPCStat.lua`、`DungeonData.lua`、
+> `ExpTable.lua`、`SetItem.lua`、`ShopItem.lua`、`TitleTable.lua`、`UnitTemplet.lua`、
+> `BuffTemplet.lua`、`StringFilter.lua`、`PetTemplet.lua`、`RewardTable.lua` …）
+> **放在客戶端的 `dat/Script`，打包進 `dataXXX.kom`**。
+>
+> 這 36 個檔案也確實出現在 `X2Lib/*.cpp` 的字串常數中（客戶端自己也會讀）——
+> 例：`Item.lua`、`SkillData.lua`、`NPCTemplet.lua`、`NPCStat.lua`、`DungeonData.lua`、
+> `ExpTable.lua`、`SetItem.lua`、`ShopItem.lua`、`TitleTable.lua`、`UnitTemplet.lua`。
+>
+> **對重寫的影響**：
+> 1. 「100 個資料表」的**權威來源分成兩半**：64 個在 `ServerResource/`，
+>    36 個必須**從 KOM 內取出**（`dat/Script/*.lua`），用 `XORCRCDecrypt` 解（`04_assets.md` §7）。
+> 2. 若只讀 `ServerResource/`，會缺最關鍵的 `Item.lua`（道具主表）與 `SkillData.lua`（技能主表）。
+> 3. **本次規格無法列出這 36 個檔案的內容**（資產庫需另取得），只列出檔名與職責。
+
+**36 個「從客戶端載入」的清單**（實測）：
+
+```
+AccountQuest.lua            AccountQuestDate.lua        AttribEnchantRequire.lua
+BattleFieldData.lua         BattleFieldNpcDropTable.lua BattleFieldStaticDropTable.lua
+BuffTemplet.lua             CharacterStatTable.lua      CoboEventData.lua
+CoolTimeGroupItem.lua       DLG_Map_Enum.lua            DungeonData.lua
+DungeonEnum.lua             Enum.lua                    EventData.lua
+EventMonsterData.lua        ExpTable.lua                FieldQuest.lua
+FieldSubQuest.lua           GuildData.lua               Item.lua
+ItemConvertTable.lua        ItemExchangeTable.lua       ItemTrans.lua
+ManufactureItem.lua         MapVillage.lua              NPCStat.lua
+NPCTemplet.lua              NewSkillTemplet.lua         NewSkillTempletVer2.lua
+OptionItemData.lua          PVPResultTable.lua          PackageItemData.lua
+PetTemplet.lua              RewardTable.lua             RidingPetTemplet.lua
+SetItem.lua                 ShopItem.lua                SkillData.lua
+SocketGroupDataForCashAvatar.lua  SpiritTable.lua       StringFilter.lua
+SubTitleMission.lua         TitleMission.lua            TitleTable.lua
+TrainingCenterTemplet.lua   UnitTemplet.lua             WeddingItemData.lua
+WishListNoItem.lua
+```
+
+（另有 `Item_DE/EN/ES/FR/IT/PL/TR.lua`、`ItemTrans_*.lua`、`StringFilter_*.lua`、
+`PvpNpcData_*.lua` 等**語系變體**，由 `SERV_UNITED_SERVER_EU` 的 `GetStrItemLuaName()` 動態選擇。）
+
+**11 個「在 `ServerResource/` 但不在 `RegScriptName` 清單**（用其他方式載入）**：
+
+| 檔案 | 載入方式 |
+|---|---|
+| `StatTable.lua` | `GSSimLayer.cpp:782` 的 `LoadingTimer` + 直接 `strFile = "StatTable.lua"` + `kAutoPath.GetPullPath()` |
+| `FieldData.lua` | `GSSimLayer.cpp:988`，同上 |
+| `CashItemData.lua` / `CashItemPrice.lua` | 由 `CXSLCashItemManager` 直接開檔 |
+| `RankingData.lua` / `RoomListData.lua` / `BillingConfig.lua` / `UdpRelayCheckerConfig.lua` / `channels.lua` / `PvpNpcData_EN.lua` / `KFLOAT_FUNC.lua` | 同上（各 Manager 直接開檔） |
+
+⇒ **「這 75 個 `.lua` 會載入」比「100 個註冊名」更接近真相**：
+`ServerResource/` 的 75 個 + 從客戶端取 36 個 = **111 個載入的資料檔**（含 11 個非 `RegScriptName` 路徑的）。
+
+---
+
+
+### 2.1 系統與數值
+
+| 檔案 | 行數 | 內容 |
+|---|---|---|
+| `GameSysValTable.lua` | ~ | 全域系統參數：等級上限、PC Bang 加成、VIP 經驗加成、訪客限制 |
+| `StatTable.lua` | **4,406** | 每一職業每一等級的基礎五圍（`AtkPhysic/AtkMagic/DefPhysic/DefMagic/HP`）；**4,198 筆 `SetUnitStat`** |
+| `ExpTable.lua` | — | 等級 → 所需經驗 / 累計經驗（`KExpTable::AddExpTable_LUA`） |
+| `NpcExpTable.lua` | — | NPC 擊殺經驗 |
+| `StringFilter.lua` | — | 暱稱/聊天禁用詞 |
+| `LogConfig.lua` | — | 日誌開關 |
+| `ServerMornitoringConfig.lua` | — | tick 監控門檻 |
+
+### 2.2 道具
+
+| 檔案 | 內容 |
+|---|---|
+| `Item.lua` | 主道具表（對應 `ItemTemplet.xls` 的 `Item` sheet，3984 列） |
+| `ItemTrans.lua` | 道具名稱翻譯 |
+| `SetItem.lua` | 套裝效果（`SetItem` sheet，57 列） |
+| `SocketItemTable.lua` | 鑲嵌石（`SocketItem` sheet，443 列） |
+| `AttribEnchantTable.lua` / `AttribEnchantRequire.lua` / `AttribAttachTable.lua` | 屬性附魔 |
+| `EnchantTable.lua` | 強化表 |
+| `ItemRandomSocket.lua` | 隨機鑲嵌 |
+| `ItemConvertTable.lua` / `ItemExchangeTable.lua` | 兌換 |
+| `MiracleCubeTable.lua` | 奇蹟方塊 |
+| `ManufactureItem.lua` / `ManufactureResultTable.lua` | 製造 |
+| `SynthesisTable.lua` | 合成 |
+| `ResolveTable.lua` | 拆解 |
+| `RandomItemData.lua` / `RandomItemMapping.lua` / `RandomItemTable.lua` | 隨機箱 |
+| `OptionItemData.lua` | 選項道具 |
+| `CashItemData.lua` / `CashItemPrice.lua` | 現金商店 |
+| `ShopItem.lua` | NPC 商店 |
+| `CoboEventData.lua` | 柯波活動 |
+| `EDInventoryExpand.lua` | 背包擴充價格 |
+| `ExpandPeriodItemData.lua` | 期限道具擴充 |
+| `KeepItem.lua` | 保留道具（死亡不掉落） |
+| `CoolTimeGroupItem.lua` | 共用冷卻群組 |
+| `SocketGroupDataForCashAvatar.lua` | 現金時裝鑲嵌群組 |
+
+### 2.3 技能與角色
+
+| 檔案 | 內容 |
+|---|---|
+| `SkillData.lua` | 技能主表 |
+| `NewSkillTempletVer2.lua` | 2013 技能升級系統（`SkillTemplet`，見 §5） |
+| `ClassChangeTable.lua` / `ClassChangeItem.lua` / `ClassChangeQuest.lua` / `ClassChangeSkill.lua` / `ClassChangeMemo.lua` | 轉職 |
+| `BuffTemplet.lua` | Buff 樣板 |
+| `PetData.lua` / `PetTemplet.lua` | 寵物 |
+| `RidingPetData.lua` / `RidingPetTemplet.lua` | 騎乘寵物 |
+| `WishListNoItem.lua` | 願望清單 |
+
+### 2.4 副本與地圖
+
+| 檔案 | 內容 |
+|---|---|
+| `DungeonData.lua` | 副本定義（`CXSLDungeonManager`） |
+| `SecretDungeonData.lua` | 秘密副本 |
+| `DefenceDungeonData.lua` | 守護副本 |
+| `HenirData.lua` / `HenirResultTable.lua` / `HenirChallangeReward.lua` / `HenirSpecialNpcDrop.lua` | 赫尼爾時空 |
+| `MapData.lua` | 地圖連通（哪張圖可去哪張） |
+| `FieldData.lua` | 村莊/領域的 tile 與邊界（見 `01_architecture.md` §5.2） |
+| `FieldBossData.lua` | 領域 Boss |
+| `FieldBonusDrop.lua` | 戰場中場 Boss 掉落 |
+| `DropTable.lua` | **34,123 行**：掉落群組（2,523 筆 `AddToGroup`，508 個群組，最大群組 ID 10040） |
+| `DropData.lua` | 掉落內容 |
+| `PvPDropTable.lua` / `StaticDropTable.lua` | PvP / 固定掉落 |
+| `EventMonsterData.lua` | 活動怪物 |
+| `RewardTable.lua` | 副本結算獎勵 |
+| `ResultData.lua` / `ResultData_new.lua` | 結算畫面資料 |
+| `SubTitleMission.lua` / `SubTitleOpenMission.lua` / `TitleMission.lua` / `TitleTable.lua` | 稱號 |
+| `WorldMissionConfig.lua` | 世界任務 |
+| `AccountQuest.lua` / `AccountQuestDate.lua` | 帳號任務 |
+| `FieldQuest.lua` / `FieldSubQuest.lua` | 村莊任務 |
+
+### 2.5 PvP / 戰場 / 社交
+
+| 檔案 | 內容 |
+|---|---|
+| `PvpMatchData.lua` / `PvpMatchResultTable.lua` / `PvpNpcData.lua` | PvP 配對 |
+| `BattleFieldData.lua` / `BattleFieldServerData.lua` | 戰場 |
+| `BattleFieldNpcDropTable.lua` / `BattleFieldStaticDropTable.lua` | 戰場掉落（`SERV_BATTLE_FIELD_SYSTEM`） |
+| `AutoPartyData.lua` / `PartyServerData.lua` | 自動組隊 |
+| `GuildData.lua` | 公會 |
+| `WeddingItemData.lua` | 結婚系統 |
+| `RecommendUserTable.lua` | 推薦玩家 |
+| `SMSPhoneNumberList.lua` | 簡訊門號 |
+| `WaitQueueData.lua` | 排隊 |
+| `AbuserList.lua` | 違規名單 |
+| `CompanyIPTable.lua` | 網咖 IP |
+| `BadAttitudeTable.lua` | 不良行為判定 |
+| `CnHackingCheckData.lua` | 外掛檢查（中國專用） |
+| `CorruptionMonitorConfig.lua` | 資料破壞監控 |
+| `BingoEventInfo.lua` / `ValenTineData.lua` / `EventData.lua` | 活動 |
+| `DailyGiftBoxPackage.lua` | 每日禮盒 |
+| `ContentData.lua` | 內容開關 |
+
+### 2.6 語系覆蓋目錄
+
+`ServerResource/{CN,EU,JP,TW,US}/` 各含 74–86 個 `.lua`，是對應檔案的地區覆蓋版。
+載入順序：**先全域版，再地區版覆蓋**（`KAutoPath` 決定實際路徑）。
+
+| 目錄 | 檔案數 |
+|---|---|
+| `JP/` | 86 |
+| `EU/` | 79 |
+| `TW/` | 77 |
+| `US/` | 74 |
+| `CN/` | 74 |
+
+---
+
+## 3. 資料表格式（Lua 的「資料型」子集）
+
+伺服器的 Lua 表只用極窄的語法子集，可安全地用「**範圍很窄的 Lua VM + 白名單 API**」執行。
+
+### 3.1 型態 A：索引式建構（`Table:AddRow{...}`）
+
+```lua
+-- StatTable.lua
+StatTable:ReserveMemory( 1, 80 )          -- classID 1, 80 個等級
+StatTable:SetUnitStat( 1, 32, { AtkPhysic = 673, AtkMagic = 554,
+                                DefPhysic = 149, DefMagic = 124, HP = 63562.5 } )
+StatTable:SetUnitStat( 1, 33, { AtkPhysic = 684, ... } )
+```
+
+```lua
+-- DropTable.lua（實測，最簡形式）
+DropTable:AddToGroup( 1, 10040100, 12.5 )
+
+-- FieldData.lua（實測，嵌套 table）
+FieldManager:AddFieldInfo { ID = VILLAGE_MAP_ID["VMI_RUBEN"], TILE_INFO = { NUM_X = 4, ... } }
+```
+
+`Item.lua` 的具體呼叫名**未在本倉庫中確認**（`Item.lua` 未隨 `ServerResource/` 出貨，
+需自 `dataXXX.kom` 取出）；樣式與上列相同 —— **只呼叫已註冊全域物件的方法**。
+
+特徵：**只呼叫已註冊的全域物件方法**，參數是 table 字面值或列舉查表（`ITEM_TYPE["IT_WEAPON"]`）。
+
+### 3.2 型態 B：嵌套結構（`FieldData.lua`）
+
+```lua
+FieldManager:AddFieldInfo {
+    ID = VILLAGE_MAP_ID["VMI_RUBEN"],
+    TILE_INFO = { NUM_X = 4, NUM_Y = 1, NUM_Z = 1,
+                  SIZE_X = 1500, SIZE_Y = 800, SIZE_Z = 1500 },
+    MAP_INFO  = { MIN_X = 655, MIN_Y = 58, MIN_Z = -682,
+                  MAX_X = 4988, MAX_Y = 593, MAX_Z = 682 },
+}
+```
+
+特徵：table 可多層嵌套；列舉值來自 `ENUM` 表（`VILLAGE_MAP_ID`、`DUNGEON_ID` 等）。
+
+### 3.3 型態 C：全域函式式（`GameSysValTable.lua`）
+
+```lua
+GameSysVal:AddLimitsMaxLevel( 65 )
+GameSysVal:AddPremiumEXP( 0.3 )
+GameSysVal:AddVIPEXP( 0.05 )
+GameSysVal:SetGuestUserLimitLevel( 19 )
+GameSysVal:SetIsHackUserRegRejected( False )
+```
+
+### 3.4 型態 D：關卡腳本（`DungeonData.lua`，最複雜）
+
+副本腳本會**定義函式**（`OnFrameMove`、`OnEvent` 等），由伺服器回呼：
+
+```lua
+-- 概念結構（依 CXSLDungeonManager::OpenScriptFile_AllDungeonScriptLoad）
+Dungeon:AddDungeon{
+    ID = DUNGEON_ID["DI_RUBEN_EL_TREE_NORMAL"],
+    ...
+}
+```
+
+這類是「**行為型**」而非「資料型」，不能只做 table 收集，需要真正的 Lua 執行環境 + 回呼。
+
+---
+
+## 4. `CXSL*` 伺服器資料層（86 個檔案）
+
+`KncWX2Server/Common/X2Data/` 下有 86 個 `XSL*` 檔案。命名慣例：
+
+- `XSLMain.h/.cpp`：總聚合器（`CXSLMain`）
+- `XSL<Entity>.h/.cpp`：單一實體（`CXSLItem`、`CXSLUnit`、`CXSLDungeon`…）
+- `XSL<Entity>Manager.h/.cpp`：實體管理器（`CXSLItemManager`、`CXSLUnitManager`…）
+
+每個類別都用三個巨集（`Common/RefreshSingleton.h`）：
+
+```cpp
+class CXSLFoo {
+    DeclareRefreshSingleton( CXSLFoo );   // 雙實例（Real + Temp）+ SwapInstance
+    DeclareLuaScriptParser;               // RegScriptName / OpenScriptFile / RegToLua
+    // ...
+};
+ImplementRefreshSingleton( CXSLFoo );
+ImplementLuaScriptParser( CXSLFoo );
+```
+
+### 4.1 雙實例（Real / Temp）與熱重載
+
+```cpp
+static CXSLFoo* GetRealInstance();    // 線上查詢用的
+static CXSLFoo* GetTempInstance();    // 重新載入時填充用的
+static bool SwapInstance( lua_State* ); // 原子交換（持鎖）
+```
+
+流程：收到「重新載入資料表」指令 → 清空 Temp → 重新執行 Lua（寫入 Temp）→ `SwapInstance` 原子替換。
+**這是線上熱更新機制**，GM 改 Lua 後不需重啟。
+
+**新架構**：`TableRegistry.reload(name)` 以「建新 immutable 物件 → 原子交換 reference」實作，
+用 `Atomics` 或單執行緒 event loop 保證一致性（Bun 單執行緒天然安全）。
+
+### 4.2 主要 `CXSL*` 清單（節錄）
+
+| 類別 | 職責 |
+|---|---|
+| `CXSLMain` | 聚合：Stat/User/Unit/Room/Item/Game/Inventory/DungeonManager/MapData/CheckSum |
+| `CXSLItem` | 道具定義；`ITEM_TYPE`、`ITEM_GRADE`、`PERIOD_TYPE`、`ITEM_STATE`、`SHOP_PRICE_TYPE`、`USE_CONDITION`、`USE_TYPE`；`MAX_SPECIAL_ABILITY_NUM=3`、`MAX_ENCHANT_CARD_NUM=10`、`MAX_MODEL_COUNT_A_ITEM=6` |
+| `CXSLItemManager` | 道具索引 + 兌換（`IET_ALL/RANDOM/SELECT`）+ 戰場道具等級標準（`SERV_BATTLE_FIELD_ITEM_LEVEL`：物攻 120、魔攻 120、物防 30、魔防 30、基礎 HP 每級 3000） |
+| `CXSLUnit` | 單位（角色/NPC）定義；`UT_*` 職業列舉（`UT_END` 為上限） |
+| `CXSLUnitManager` | 單位索引（`OpenNPCScriptFile`、`OpenNPCStatScriptFile`） |
+| `CXSLStat` | 能力值表 |
+| `CXSLRoom` | 房間 |
+| `CXSLGame` | 遊戲規則 |
+| `CXSLInventory` | 背包規則 |
+| `CXSLDungeonManager` | 副本（`OpenScriptFile_AllDungeonScriptLoad`） |
+| `CXSLMapData` | 地圖 |
+| `CXSLBattleFieldManager` | 戰場（`OpenScriptFile_AllBattleFieldScriptLoad`） |
+| `CXSLCheckSum` | 客戶端檔案校驗清單（`CheckSumFileList.lua`） |
+
+---
+
+## 5. 技能資料：`SkillTemplet`（2013 升級系統）
+
+`X2Lib/X2SkillTree.h`（客戶端）與 `NewSkillTempletVer2.lua`（伺服器資料）共同定義。
+
+### 5.1 列舉
+
+```cpp
+enum SKILL_TYPE {
+    ST_PASSIVE_PHYSIC_ATK, ST_PASSIVE_MAGIC_ATK, ...,
+    ST_BUFF, ST_ACTIVE, ST_SPECIAL_ACTIVE, ST_PASSIVE,
+    /* 公會/關係技能 */ ...,
+    ST_HYPER_ACTIVE_SKILL,
+};
+
+enum ACTIVE_SKILL_USE_CONDITION { ASUT_GROUND, ASUT_AIR, ... };
+
+enum SKILL_ABILITY_TYPE { /* 1,546 行 */ };   // SA_* 常數
+enum SKILL_MEMO_ID      { /* 1,742 行 */ };   // 技能說明用的參數 ID
+
+enum SKILL_POWER_RATE_TYPE {
+    SPRT_BASIC, SPRT_FIRST, SPRT_SECOND, SPRT_SECOND2, SPRT_HYPER
+};
+```
+
+### 5.2 `SkillTemplet` 結構（`UPGRADE_SKILL_SYSTEM_2013`）
+
+```cpp
+struct SkillTemplet {
+    std::vector<KStat>          m_vecStat;                 // 每級的 +五圍
+    std::vector<float>          m_vecSkillCoolTime;        // 每級冷卻
+    std::vector<int>            m_vecMPConsumption;        // 每級 MP 消耗
+    std::vector<float>          m_vecPowerRate;            // 每級傷害倍率
+    std::vector<int>            m_vecRequireCharacterLevel;// 每級需求等級
+    std::map<int,float>         m_mapSkillAbility;         // 每級的 SA_* 能力值
+
+    int      m_iRequireLearnSkillUpgradePoint;
+    SKILL_POWER_RATE_TYPE m_eSkillPowerRateType;
+
+    // 圖示
+    std::wstring m_wstrIconTextureName;
+    std::wstring m_wstrIconTexturePieceName;
+
+    // 1-based 存取（含邊界檢查）
+    float GetSkillStatValue(int level);
+    float GetSkillRequireLevelValue(int level);
+    float GetSkillPowerRateValue(int level);
+};
+```
+
+**關鍵語意**：所有 `Get*Value(level)` 都是 **1-based**，且範圍外回 0（不拋錯）。
+`NewSkillTreeTable.xlsm` 的 `SkillTable` sheet 每列是「技能的某一級」，多列同 `ID` 表示多級。
+
+### 5.3 技能樹（`NewSkillTreeTable.xlsm`）
+
+| Sheet | 內容 |
+|---|---|
+| `Menu` | 目錄 |
+| `SkillEnum` | `SkillEnum` 對照（315 列：`ID Num/ID Name/Description/Skill Type Num/Skill Type Name/UNIT_CLASS_NUM/UNIT_CLASS_ENUM/SKILL_ABILITY_ID`） |
+| `SkillTable` | 技能各級數值（1412 列 × 31 欄） |
+| `Elsword` / `Elsword_SK` / `Elsword_MK` | 各轉職的技能樹佈局（43 列 × 20 欄：`COLUMN_1..5` 各含 `NAME / M_LV / CONDITION`） |
+| `Aisha` / `Aisha_HM` / `Aisha_DM` | 同上 |
+| `Rena` / `Rena_CR` / `Rena_SR` | 同上 |
+| `Raven` / `Raven_ST` / `Raven_OT` | 同上 |
+| `Eve` / `Eve_CE` / `Eve_CA` | 同上 |
+
+技能樹 sheet 的佈局是「**5 欄 × N 列 的格狀圖**」，每格 `LINE_n` 對應 `COLUMN_k_NAME`（技能 ID）+ `COLUMN_k_M_LV`（最高等級）+ `COLUMN_k_CONDITION`（前置條件）。
+
+---
+
+## 6. 道具資料（`ItemTemplet.xls`）
+
+15 個 sheet，實測：
+
+| Sheet | 列數 | 欄數 | 內容 |
+|---|---|---|---|
+| `Sheet1` | — | — | — |
+| `Ver.` | — | — | 版本 |
+| `ItemConfig` | 92 | 15 | 列舉定義（`ITEM_TYPE`、`EQIP_TYPE`、`PERIOD_TYPE`、`SHOP_PRICE_TYPE`、`EQIP_POSITION`），格式為 `ID / Des / CODE` |
+| `Item` | **3,984** | **103** | 道具主表 |
+| `SpecialAbility` | 1,564 | 16 | 特殊能力（`ID / TYPE / TYPE_ / TYPE_C / VALUE1..3`） |
+| `ManufactureTable` | — | — | 製造 |
+| `ManufactureVillage` | — | — | 各村莊製造 |
+| `RandomBoxTable` | — | — | 隨機箱 |
+| `RandomItemGroup` | — | — | 隨機群組 |
+| `SetItem` | 57 | 13 | 套裝（`SetID / SetName / Description / NeedPartsNum / Option1..9`） |
+| `RewardTable` | — | — | 獎勵 |
+| `SocketItem` | 443 | 55 | 鑲嵌石 |
+| `AttribEnchantItem` | 25 | 15 | 屬性附魔 |
+| `AttribEnchantRequire` | — | — | 附魔需求 |
+| `NpcExtraAbility` | — | — | NPC 額外能力 |
+
+`Item` sheet 前 26 欄（實測）：
+
+```
+ID, Name, Description, Description In Shop, Model Name, Texture Change XET Name,
+Anim XET Name, Anim Name, Shop Image, Drop Viewer, Item Type, Item Type_,
+ITEMTYPE_CODE, Fashion, Vested, Can Enchant, Eqip Type, Eqip Type_, EQIPTYPE_CODE,
+Attach FrameName, FO_Elsword_X, FO_Elsword_Y, FO_Elsword_Z,
+FO_Lena_X, FO_Lena_Y, FO_Lena_Z
+```
+
+- `ITEMTYPE_CODE` 是產生 Lua 用的字面值（如 `ITEM_TYPE["IT_DEFENCE"]`）。
+- `FO_<角色>_X/Y/Z` 是「手持位置偏移」，每個角色一組（Elsword、Lena(Rena)、Aisha、Raven…）。
+
+`SetItem` 的設計值得注意：**同一個 `SetID` 有多列**，每列的 `NeedPartsNum` 不同（2/4/5 件套），
+即「穿滿 2 件給效果 A、4 件再加效果 B、5 件再加效果 C」。`Option1..9` 是指向 `SpecialAbility` 的 ID。
+
+`AttribEnchantItem`（25 列）：
+
+```
+ExtraDamageType, ExtraDamageType_, ..._CODE, IsForNPC, Rate, Time,
+FirstDamagePercent, SecondDamagePercent, ThirdDamagePercent,
+FirstSlowPercent, SecondSlowPercent, ThirdSlowPercent,
+StunTime, HPDrainPercent, MPDrain
+```
+
+⇒ 附魔類型（Blaze/Frozen/Poison…）的「三段傷害 + 三段減速 + 麻痺 + 吸血 + 吸魔」全部是資料。
+`Rate = 0.05`（5% 觸發率）、`Time = 10`（10 秒）。
+
+---
+
+## 7. 任務資料（`QuestTable.xls` / `QuestTable2.xlsx`）
+
+| Sheet | 列數 | 欄數 |
+|---|---|---|
+| `메뉴` | — | — |
+| `Quest` | 546（xls）/ 694（xlsx） | 80 / 105 |
+| `SubQuest` | — / 815 | — / 22 |
+| `링크 데이터 테이블` | — | — |
+
+`Quest` 前 22 欄：
+
+```
+ID, Enable Quest, Quest Type, Start NPC Name, End NPC Name, Title, Fair Level,
+Fair Dungeon ID, Quest Repeat, Condition Lv, Condition Unit Type, Condition Unit Class,
+Reward Unit Class, Change Job Type, Condition Item ID, Condition Item Quant,
+SubQuest 1..5, Reward Enable
+```
+
+`SubQuest`（22 欄）：
+
+```
+ID, Clear Type, Kill NPC ID Number, Clear Condition Kill, Clear Condition Collect,
+Name, Clear Condition ..., Quest Item Drop Rate, Clear Condition Dungeon...,
+Clear Condition Talk, Clear Condition PVP_..., AutomaticDescription, Description
+```
+
+`Clear Type` 的值：`NPC_TALK`、`NPC_HUNT`、`ITEM_COLLECT`、`DUNGEON_CLEAR`、`PVP_*` 等。
+⇒ 任務的「完成條件」是**資料驅動的條件機**，每個子任務一個條件。
+
+`QuestTable.xls` 與 `QuestTable2.xlsx` 的差異：後者多 148 列、25 欄（含 `Sheet2`），是較新版本。
+**新架構以 `QuestTable2.xlsx` 為準**。
+
+---
+
+## 8. 字串表（`StringTableGeneral.xlsm` / `General.ess`）
+
+### 8.1 Excel 端
+
+`StringTable` sheet：**2,614 列 × 16,384 欄**（後面全是空欄，是 Excel 的稀疏矩陣特性）。
+
+```
+ID, ENUM, TYPE, STRING
+0,  STR_ID_0, CODE, 엘소드
+1,  STR_ID_1, CODE, Elsword
+2,  STR_ID_2, CODE, BookTable 열기 실패
+```
+
+### 8.2 執行期 `.ess`
+
+**實測兩份檔案，格式不同（重要修正）**：
+
+| 檔案 | 編碼 | 條目 | 實測 |
+|---|---|---|---|
+| `X2Viewer/General.ess`（原始碼內，韓文） | **UTF-16LE + BOM `FF FE`** | **4,774** | 解密後 `0\t엘소드`、`1\tElsword` |
+| `data/general.ess`（HK 資產，繁中） | **UTF-8**（無 BOM，或以 `EF BB BF` 起） | **30,584** | 解密後 `0\t艾爾之光`、`1\t艾爾之光` |
+
+⇒ **`.ess` 的編碼隨地區而異**：KR 用 UTF-16LE，HK/TW 用 UTF-8。
+讀取器必須**偵測 BOM 或啟發式判定**：
+
+```ts
+function decodeEss(bytes: Uint8Array): string[] {
+  let text: string;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    text = new TextDecoder('utf-16le').decode(bytes.subarray(2));   // KR
+  } else if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    text = new TextDecoder('utf-8').decode(bytes.subarray(3));      // HK/TW
+  } else {
+    text = new TextDecoder('utf-8').decode(bytes);                  // 無 BOM
+  }
+  return text.split(/\r?\n/)
+    .map(line => [...line].map(c => String.fromCharCode(c.charCodeAt(0) ^ 0x10)).join(''))
+    .map(decoded => decoded.slice(decoded.indexOf('\t') + 1))
+    .map(s => s.replace(/\\n/g, '\r\n'))
+    .filter((_, i) => true);
+}
+```
+
+- **每個字元 XOR `0x10`**（含 index 數字與 `\t`），所以必須**先整行 XOR 再解析**。
+- 實測 `X2Viewer/General.ess` 的 4,774 條索引 **0 個不連續**（`index == 行號`）。
+- HK 版 30,584 條與 `StringID_def1..13.h` 的 **30,548 個 `STR_ID_*`** 幾乎對齊
+  （差異 36 條應為新版新增字串，尚未進 header）。
+- `\n`（反斜線 + n 兩個字元）轉成 CRLF。
+
+### 8.3 `STR_ID_*` 常數
+
+`KTDXLIB/StringID_def{1..13}.h`，共 **30,548 個** `STR_ID_*` 名稱，分布：
+
+| 檔案 | 條目 |
+|---|---|
+| `StringID_def1.h` ～ `def12.h` | 各 2,501 |
+| `StringID_def13.h` | 536 |
+| 合計 | 30,548 |
+
+⇒ 新架構應產生一份 `stringIds.ts`：
+
+```ts
+export const STR_ID = {
+  STR_ID_0: 0,
+  STR_ID_1: 1,
+  // ... 30,548 筆，由 StringID_def*.h 自動產生
+} as const;
+```
+
+### 8.4 `GetReplacedString` 的格式符（`KTDXStringLoader.cpp`）
+
+字串中的佔位符是 **`@1`、`@2`、`@3`…**（不是 printf 的 `%s`）：
+
+```cpp
+GetReplacedString( 1672, "s", "劍" );          // 1672 = "角色獲得 @1"
+GetReplacedString( 1641, "ii", 1, 1 );          // 1641 = "@1個 @2個物品"
+```
+
+| 格式字元 | 意義 | 對應 |
+|---|---|---|
+| `i` | int → 十進位 | `@1` = 123 |
+| `I` | string-ID → 巢狀查表 | `@1` = `GetString(1700)` |
+| `s` / `S` | `char*` / `wchar_t*` | `@1` = "劍" |
+| `l` / `L` | `std::string` | `@1` = ... |
+
+**新架構**：`formatString(id, args)` 支援同樣的 `@n` 語法，並保留 `I` 的巢狀展開。
+
+---
+
+## 9. 掉落系統（`DropTable.lua`，34,123 行）
+
+規模最大的單一資料檔。**實測的呼叫形式非常扁平**（每行一筆）：
+
+```lua
+-- SDDropGroupItem Table
+DropTable:AddToGroup( 1, 10040100, 12.5 )
+DropTable:AddToGroup( 1, 10040200, 12.5 )
+DropTable:AddToGroup( 2, 10040101, 12.5 )
+```
+
+語意：`AddToGroup( groupID, itemID, weight )`
+
+| 參數 | 型別 | 說明 |
+|---|---|---|
+| `groupID` | int | 掉落群組；**508 個不同群組**，ID 範圍 1 … **10040** |
+| `itemID` | int | 道具 ID（8 位數，如 `10040100` = 魯本區域裝備） |
+| `weight` | float | **權重，不是機率**（同群組內總和通常 100.0，或 8 × 12.5） |
+
+- 檔案共 **2,523 筆** `AddToGroup`（其餘 31,600 行為空白行與註解）。
+- 「怪物 → 掉落群組」的映射在 `DropData.lua`（`KDropTable` 的另一個註冊檔）。
+- 群組 ID 從 1 起跳但**不連續**（最大 10040），中間大量空洞 ⇒ 以稀疏 `Map` 儲存，不要用陣列。
+
+**語意**：掉落是「**群組 → 加權隨機**」。同群組內按 `weight` 做加權抽取。
+
+**新架構**：轉成「確定性隨機」——以 `(seed, groupId, unitUid, killCount)` 餵入 PRNG，
+使掉落可重現（便於稽核與回放），同時保持與舊版相同的分佈。
+
+```ts
+interface DropEntry { itemId: number; weight: number }
+type DropTable = Map<number, DropEntry[]>;
+
+function rollDrop(t: DropTable, groupId: number, rng: () => number): number {
+  const g = t.get(groupId);
+  if (!g || g.length === 0) return 0;
+  const total = g.reduce((a, e) => a + e.weight, 0);
+  let r = rng() * total;
+  for (const e of g) { if ((r -= e.weight) <= 0) return e.itemId; }
+  return g[g.length - 1].itemId;
+}
+```
+
+## 10. Excel 檔清單（`ScriptData/`）
+
+| 檔案 | 型態 | 大小 | 說明 |
+|---|---|---|---|
+| `ArcadeResult.xls` | xls | — | 小遊戲結算 |
+| `AttribNpcTable.xls` | xls | — | 屬性 NPC（`DIFFICULTY_LEVEL` −1/0/1） |
+| `CashItemInfo.xls` | xls | — | 現金道具 |
+| `ComboTree.xlsm` | xlsm | — | 連段樹 |
+| `DropTable2.xls` | xls | — | 掉落（`DropGroup` 5,306 列） |
+| `DropTable3.xlsm` | xlsm | — | 掉落（新版） |
+| `ExpTable.mdb` | **MDB（Jet 4）** | — | 經驗表 |
+| `ExpTable.xls` | xls | 81 列 | L2 = 600、L3 = 1300 |
+| `HenirResult.xlsm` | xlsm | — | 赫尼爾結算 |
+| `ItemTemplet.{xls,xlsm,xlsx,accdb,mdb}` | 多格式 | — | **五種格式並存**（歷史遺留） |
+| `NPCStat.xls` | xls | 1,393 列 | NPC 能力 |
+| `NPC_Group.xlsx` | xlsx | — | NPC 群組 |
+| `NewSkillTreeTable.xlsm` | xlsm | 18 sheets | 技能樹（見 §5.3） |
+| `NpcStat.mdb` | MDB | — | NPC 能力（舊） |
+| `PVPResultTable.{mdb,xls}` | MDB + xls | — | PvP 結算 |
+| `QuestTable.xls` | xls | 546×80 | 任務（舊） |
+| `QuestTable2.xlsx` | xlsx | 694×105 | 任務（新） |
+| `StatTable.{mdb,xls}` | MDB + xls | 26 sheets（xls） | 能力表 |
+| `StatTable_xls+t+d¦µ¦².txt` | txt | — | 說明檔（韓文，指出 StatTable 由程式自動產生） |
+| `StringFilter.{mdb,xls}` | MDB + xls | NickName 267 + Word 1,391 | 禁用詞 |
+| `StringTableGeneral.xlsm` | xlsm | 2,614×16,384 | 字串表 |
+| `TitleTable.xls` | xls | ID ≤ 31999 | 稱號 |
+| `UnitTemplet.mdb` | MDB | — | 單位樣板 |
+
+**MDB 檔**：實測 `ItemTemplet.mdb` 等**不是 OLE2 結構**（`file` 顯示 `Standard Jet DB`），
+可用 `mdbtools` 讀取，但內容多為舊版備份。**以 xls/xlsx 為準**。
+
+**多格式並存的意義**：同一份資料有 `.xls`（舊）、`.xlsm`（含巨集）、`.xlsx`（新）、`.mdb`（更舊）、`.accdb`（最新）。
+重寫時必須**明確指定採用哪一個**，並記錄該檔的雜湊值。
+
+---
+
+## 11. 匯入管線（新架構）
+
+```ts
+// tools/scriptdata-import
+interface ImportJob {
+  source: string;          // 'ScriptData/ItemTemplet.xlsm'
+  sheet: string;           // 'Item'
+  out: string;             // 'packages/data/src/item.ts'
+  schema: ZodSchema;       // 欄位型別與驗證
+  key: string;             // 'ID'
+}
+```
+
+流程：
+
+```
+xls/xlsx ──(xlsx 套件 / Bun)──► rows ──(schema 驗證)──► typed records
+                                                          │
+                          ┌───────────────────────────────┤
+                          ▼                               ▼
+                 packages/data/src/*.ts          prisma/seed.ts
+                 （靜態型別 + 常數）             （寫入資料庫）
+```
+
+**驗證點**：
+1. 每一列的 `ID` 唯一。
+2. 列舉字面值（`ITEM_TYPE["IT_WEAPON"]`）必須存在於 `ItemConfig` sheet。
+3. 交叉引用（`SetItem.Option1` → `SpecialAbility.ID`）必須可解析。
+4. 與執行期 Lua 對照：**同一 ID 的關鍵欄位必須一致**（不一致則以 Lua 為準並記錄差異）。
+
+---
+
+## 12. 伺服器 `config/` 的 Lua 設定
+
+`KncWX2Server/{GameServer,CenterServer,LoginServer,ChannelServer,GlobalServer}/config/<REGION>/` 下有：
+
+```
+config_gs.ini                  # INI：版本字串、韓文訊息字串
+config_gs_TW_SERVICE.lua       # 服務版設定
+config_gs_TW_OPEN_TEST.lua     # 公開測試
+config_gs_TW_INTERNAL.lua      # 內部測試
+config_gs_HK_SERVICE.lua       # 香港服務版
+config_gs_INT_SERVICE.lua      # 整合服務版
+*.dsn                          # ODBC 連線字串
+```
+
+### 12.1 `config_gs.ini`
+
+```ini
+[Version]
+Internal Version = V4.0313.3
+OpenTest Version = V4.0313.3
+Service Version  = V4.0313.3
+
+[String]
+str_00 = ...   # 韓文營運訊息（UTF-8 讀取會亂碼，實為 EUC-KR）
+str_01 = ...
+```
+
+> 這些 `str_NN` 是**伺服器端的韓文營運訊息**（踢人理由、系統公告），
+> 與客戶端的 `.ess` 字串表是兩套獨立系統。
+
+### 12.2 `config_gs_<TAG>.lua` 結構
+
+```lua
+-- lua header. UTF-8 인코딩 인식을 위해 이 줄은 지우지 마세요.
+
+Server:SetUseVersion( VE_SERVICE )
+Server:SetMailingList( "honnak@kog.co.kr" )
+Server:SetShutDownWait( 60 * 1000 )
+Server:SetHackShieldHSBFilePath( "C:\\ELS_Server\\GameServer\\HackShield\\X2.hsb" )
+
+TRServer:TRWorkerThreadCount( 6 )
+
+NetLayer:SetCheckSequenceNum( true )
+NetLayer:SetPacketAuthFailLimit( 100 )
+
+SimLayer:SetUseKogOTP ( true )
+SimLayer:SetPublisherBillingConnectType( PBCT_DB )
+SimLayer:SetCheckCouponByPublisher( false )
+```
+
+⇒ 伺服器啟動流程：**INI → 對應的 Lua → `DBLayer.Init` → `KSimLayer` → `Authenticate(10000)` → `NetLayer::Init` → `SetTagVersion()`**。
+
+`TRWorkerThreadCount(6)` 是 IOCP 工作執行緒數（舊架構）；新架構無此概念。
+
+### 12.3 ODBC 連線（`game01_SOLES_INTERNAL.dsn`）
+
+```ini
+[ODBC]
+DRIVER=SQL Server
+UID=elsword
+Network=DBMSSOCN
+DATABASE=Game01
+WSID=ELSSERVER
+APP=Microsoft Data Access Components
+SERVER=192.168.199.137,7752
+PWD=x2akstp!@#$
+```
+
+⇒ 直連 SQL Server，`DBMSSOCN`（TCP/IP）+ 非預設埠 7752。
+**新架構改為連線池 + 環境變數注入**，且**不儲存明文密碼**（改用 secrets manager）。
+
+---
+
+## 13. 資料驅動的具體證據（3 個例子）
+
+### 13.1 基礎五圍完全由資料決定
+
+`StatTable.lua` 的 `SetUnitStat( classID, level, {AtkPhysic, ...} )`：
+Elsword 職業（classID = 1）Lv.32 的五圍是 `{673, 554, 149, 124, HP 63562.5}`。
+C++ 中**沒有任何公式**產生這些值；它是企劃填的（或用 Excel 公式算好再匯出）。
+
+### 13.2 技能傷害倍率是「每級一個值」
+
+`SkillTemplet::m_vecPowerRate` 是 `vector<float>`，每個等級一個倍率。
+`CX2DamageManager::SetDamageDataFromLUA(..., fPowerRate)` 把技能 Lua 的基礎傷害乘上這個倍率。
+⇒ 平衡性調整 = 改 Lua，不改程式。
+
+### 13.3 附魔的「三段」是硬編碼在 Excel 的欄位名裡
+
+`AttribEnchantItem` 有 `First/Second/ThirdDamagePercent` 三欄固定的欄位，
+而不是「陣列長度可變」。⇒ 系統設計上**最多三段**，不可擴充（除非改 schema）。
+
+---
+
+## 14. 資料層重寫建議
+
+### 14.1 不變的部分
+
+1. **100 個 Lua 檔案全部保留**，作為輸入。用沙箱化 Lua VM 執行並轉成 JSON。
+2. **所有 ID 數值凍結**（道具 ID、技能 ID、地圖 ID、副本 ID）。
+3. **數值語意不變**（同樣的 `PowerRate` 乘法、同樣的五圍加法）。
+
+### 14.2 改變的部分
+
+| 舊 | 新 |
+|---|---|
+| 雙實例 + `SwapInstance` 熱重載 | `TableRegistry` + immutable snapshot + 原子替換 |
+| Lua 直接執行於伺服器進程 | 建置期預先轉成 JSON（bundle 內），執行期零 Lua |
+| `std::map` 線性查找 | `Map<K, V>` / `Int32Array` 扁平化 |
+| 每筆 `AddItem{...}` 一次函式呼叫 | 一次載入整個 JSON 陣列 |
+| 熱重載靠 GM 指令 | 檔案監看（`fs.watch`）+ 自動重載 + 版本號遞增 |
+
+### 14.3 效能目標
+
+| 項目 | 舊（C++/Lua） | 新（Bun/JSON） |
+|---|---|---|
+| 啟動載入 100 個 Lua | 數秒～數十秒 | < 500 ms（JSON.parse） |
+| 道具查詢（3,984 筆） | `std::map` O(log n) | `Map` O(1) 或陣列索引 O(1) |
+| 掉落查詢（5,306 群組） | `std::map` | 扁平 `Int32Array` + 二分搜尋 |
+| 記憶體 | Lua VM + 字串複本 | 約 1/3（無 VM 開銷） |
+
+### 14.4 資料驗證（CI）
+
+```ts
+// 每次改資料都跑
+test('item table integrity', () => {
+  const items = loadItems();
+  expect(new Set(items.map(i => i.ID)).size).toBe(items.length);   // ID 唯一
+  for (const it of items) {
+    expect(ITEM_TYPE).toHaveProperty(it.itemType);                  // 列舉合法
+    if (it.setId) expect(SetItem).toHaveProperty(it.setId);         // 交叉引用
+  }
+});
+
+test('lua vs excel consistency', () => {
+  const lua = loadFromLua('Item.lua');
+  const xls = loadFromExcel('ItemTemplet.xlsm', 'Item');
+  expect(diff(lua, xls).length).toBe(0);   // 或記錄已知差異
+});
+```

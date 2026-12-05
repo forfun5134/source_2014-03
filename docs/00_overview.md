@@ -1,0 +1,164 @@
+# 00 — 總覽：Elsword（KR / Els_HK 2014-03 版）完整重寫規格
+
+> 目標技術棧：**TypeScript 7.1 + Bun 1.4.5 + WebGPU**
+> 目標產出：Client / Server 全端可重寫之完整規格
+> 依據來源：`/home/user/source_2014-03`（原始 C++ 原始碼，commit `86749ef`）＋ 資產庫 `kaze170/Els_HK_2014-03-13`
+
+---
+
+## 1. 文件目的
+
+本規格書要把一份 **2014 年 3 月的 Elsword（韓國 KOG 開發、台灣/香港營運 `TWHK` 分支）C++ 伺服器與 DirectX 9 客戶端原始碼**，
+完整、無歧義地描述成一份可以「重寫」的工程規格：不是把程式碼翻成 TypeScript，而是把**行為、資料格式、通訊協定、資產格式、遊戲規則**
+以實作中立的方式寫清楚，讓新的 TypeScript/Bun/WebGPU 實作能與舊系統在語意上等價。
+
+- 讀者假設：熟悉網路程式設計與遊戲伺服器，但不熟悉這份 2003–2014 年間累積的韓國程式碼。
+- 所有**識別字、型別名、封包名、資料表名、旗標名一律保留原始英文**（例如 `EGS_GET_SERVER_SET_LIST_REQ`、`KUnitInfo`、`SERV_PVP_NEW_SYSTEM`），
+  僅敘述與說明使用繁體中文。
+- 每一項敘述都必須能追溯到原始碼檔案；章節末的「證據」段落列出對應的檔案與行號範圍。
+
+---
+
+## 2. 原始碼資產清冊（實測）
+
+| 目錄 | 規模 | 角色 |
+|---|---|---|
+| `X2/` | 客戶端 exe 專案、`Media/`、資源 | 客戶端進入點、視窗、INI |
+| `X2Lib/` | 305 `.h` / 288 `.cpp`，約 **93 萬行** | 客戶端遊戲邏輯、UI、狀態機、封包、單位、AI |
+| `KTDXLIB/` | 約 **21 萬行** | DX9 引擎層：裝置、材質、字型、特效、GUI、UDP、KOM 管理器 |
+| `KncWX2Server/Common/` | 約 **47.5 萬行** | 伺服器共用層：Event/Serializer/NetLayer/SimLayer/FSM/Room/Enum/DB/X2Data |
+| `KncWX2Server/{GameServer,CenterServer,LoginServer,ChannelServer,GlobalServer}` | GameServer 約 **25 萬行** | 五支伺服器進程 |
+| `X2ServerProtocol/` | 5,502 行 | 較舊的 socket / event 層（第二代，已被 `Common/` 取代，僅作歷史參考） |
+| `KNCSDK/Include/` | 約 7.3 萬行 | 傳輸序列化、加密、Lua 5.0.2/5.1.4、cryptopp、luabind、Thread |
+| `DataBase/` | 216 tables / 395 stored procedures / 21 functions / 5 views | MS SQL Server 資料庫專案 |
+| `ScriptData/` | 81 MB xls/mdb/accdb | 遊戲企劃資料表（Excel 為權威版） |
+| `KncWX2Server/ServerResource/` | 75 個 `.lua` + 六個語系覆蓋目錄 | 伺服器執行期 Lua 資料表 |
+| `LuaCommon/`、`luaLib/`、`luajitLib/` | — | `KLuaManager`、`lua_tinker`、LuaJIT 2.0.2 |
+| `HShield/`、`XTRAP/`、`IGA/`、`Steamworks/`、`NexonModule/` | — | 反作弊 / 平台 SDK（重寫時全數移除或替換） |
+| 29 個專案 | `X2Project_2010.sln` | 見 §6 |
+
+原始碼規模結論：**X2Lib + KTDXLIB + KncWX2Server/Common + GameServer 合計約 180 萬行**，
+其中絕大部分是 2003–2014 年的樣板（template）、`#ifdef` 變體與複製貼上的 UI 程式碼。
+真正的「規格密度」集中在少數檔案：`Serializer/*`、`Event.*`、`CommonPacket.h`、`EventID_*.h`、`KTDXApp`、`kom.cpp`、`XSL*`。
+
+---
+
+## 3. 版本與分支事實
+
+- 伺服器設定檔版本字串：`V4.0313.3`（`config_gs.ini` 的 `Internal/OpenTest/Service Version`）。
+- 客戶端地區巨集：`CLIENT_COUNTRY_TWHK` → 補丁來源 `http://patch.elsword.com.tw/`，補丁清單 `PatchPath.dat`（`X2Lib/define.h`）。
+- 伺服器地區巨集：`SERV_COUNTRY_TWHK`，連帶選擇 `NetError/NetError_def_TW.h`、`OnlyGlobal/ServerDefine/ServerDefine_TWHK.h`。
+- 全部組態旗標共有 **742 個 `SERV_*`** 巨集散落在 `ServerDefine_*.h` 與各 `Always_*.h`；本規格採「**以 TWHK 服務版為基準**，
+  其他地區的 `_JP/_US/_CN/_EU/_TH/_ID/_BR/_PH/_IN` 差異視為資料與字串差異」。
+- 資料庫名稱：`Game01`、ODBC 以 `Network=DBMSSOCN` 直連 SQL Server（`game01_SOLES_INTERNAL.dsn`）。
+
+---
+
+## 4. 名詞對照（舊 → 新）
+
+| 舊詞 | 說明 | 新架構對應 |
+|---|---|---|
+| `KEvent` | 伺服器內部事件（路由單位），非 TCP 封包 | `GameMessage`（內部 envelope 型別） |
+| `KSerializer` / `KSerBuffer` | 舊線路序列化器 | `LegacyCodec`（相容層） / `Codec`（新協定） |
+| `KSecureBuffer` | DES-CBC + HMAC-MD5 加密記錄 | `LegacySecureRecord`（僅相容層） |
+| `EventID`（`EGS_*` / `DBE_*` / `SC_*`） | 訊息 ID 與路由前綴 | `MessageId` 常數表（保留原數值） |
+| `CX2GUUser` / `CX2GUNPC` | 客戶端遊戲單位 | `ClientUnit` 子型別 |
+| `KUnitInfo` / `KItemInfo` | 跨進程傳遞的單位/道具結構 | 同名 `interface`（TypeScript） |
+| `KOM` (`.kom`) | 資產打包檔（v0.3，XML 索引） | `KomArchive`（Bun 端串流解壓） |
+| `CXSL*` | 伺服器端由 Lua 解析的資料單例 | `Xsl*` 資料表載入器 |
+| `KSimLayer` | 伺服器主迴圈 | `SimLoop`（Bun event loop + 固定 tick） |
+| `KField` / `SectorID` | 空間分割與領域管理 | `Field` / `SectorGrid` |
+| `.ess` | XOR-0x10 的 UTF-16 字串表 | `ScriptStringTable` |
+| `.x` / `.ksm` / `.xet` / `.tet` | 模型 / 骨骼 / 貼圖動畫 / 貼圖圖集 | 同格式解析器 → WebGPU 資源 |
+
+---
+
+## 5. 分卷索引
+
+| 檔案 | 內容 |
+|---|---|
+| `00_overview.md` | 本檔：範圍、清冊、名詞、索引、方法論 |
+| `01_architecture.md` | 進程拓撲、模組分層、Tick 模型、狀態機、新架構對映 |
+| `02_protocol.md` | Legacy wire（序列化、加密、framing）、雙棧設計、新協定 |
+| `03_packets.md` | 訊息目錄、路由、核心資料結構、錯誤碼、版本相容 |
+| `04_assets.md` | KOM、`.x`/`.ksm`/`.xet`/`.tet`、`.ess`、Lua 加密、Runtime 串流、WebGPU 資源 |
+| `05_gamedata.md` | ScriptData、ServerResource、`CXSL*`、技能/掉落/任務/字串 |
+| `06_gameplay_client.md` | 客戶端狀態機、戰鬥與傷害、同步、PvP/副本/廣場/戰場 |
+| `07_server.md` | 五伺服器職責、FSM/Room/Actor、DB 層、防作弊、營運 |
+| `08_database.md` | SQL Server schema、SP 對映、遷移策略 |
+| `09_webgpu_client.md` | D3D9 → WebGPU 管線對映、UI、音訊、輸入、效能 |
+| `10_roadmap.md` | 里程碑、Bun workspace 結構、測試策略、風險清單 |
+
+---
+
+## 6. 方案（Solution）29 專案
+
+`X2Project_2010.sln` 內含：
+
+**執行檔（產品）**
+`X2`（客戶端）、`GameServer`、`GameClient`（無畫面測試客戶端）、`CenterServer`、`LoginServer`、`ChannelServer`、`GlobalServer`
+
+**函式庫**
+`X2Lib`、`KTDXLIB`、`X2ServerProtocol`、`luaLib`、`luajitLib`、`libxml`、`Profiler`、`NexonModule`
+
+**工具**
+`X2Patcher`、`X2Viewer`、`X2KomFileViewer`、`X2LineMapTool`、`X2WorldTool`、`X2DungeonTool`、`X2EventSceneTool`、
+`X2MassFileTool`、`X2FileCompare`、`X2ChinaLauncher`、`LuaCompileTool`、`X2ScriptPreprocessingTool`、
+`X2TETXETPreprocessingTool`、`TestEmpty`
+
+> 重寫時：7 支執行檔收斂為「1 個 Bun 伺服器組（可多進程）＋ 1 個 Web 前端」；
+> 8 支工具合併為 1 個 CLI（`x2tool`），提供 kom 檢視/解包、`.x` 轉換檢查、Lua 預處理、資料表匯入。
+
+---
+
+## 7. 研究方法與可信度規則
+
+1. **以程式碼為唯一事實來源**。企劃 Excel（`ScriptData/`）與執行期 Lua（`ServerResource/`）互相對照，衝突時以「伺服器實際載入的 Lua」為準。
+2. **格式必須以「載入器」而非「產生器」為準**。例：`KGCMassFileManager.cpp` 實作的是 KOM v0.1/v0.2 的**舊**格式，
+   而市售資產是 v0.3；因此 KOM reader 一律以 `X2Patcher/kom.cpp` 為權威（見 `04_assets.md`）。
+3. **編碼**：`KncWX2Server/Common/*`、`KTDXLIB/*` 的註解多為 **EUC-KR/CP949**，以 UTF-8 讀取會出現亂碼；
+   文件中的中文說明由語意還原，不引用亂碼原文。`ScriptData/*.xls` 內文為韓文或繁中（依表而定）。
+4. **條件編譯**：所有 `#ifdef SERV_*` 分支在文件中都標明「TWHK 服務版是否啟用」，未啟用的分支僅在必要時描述。
+5. **不可用資料**：`DB_Backup/DB_080326|080424/` 為 SQL Server `BACKUP` TAPE 映像（非 SQL 文字），本規格不採用；
+   schema 一律引用 `DataBase/Database1|2/Schema Objects/`。
+
+---
+
+## 8. 已確認的關鍵結論（速查）
+
+以下是全篇最重要的、經交叉驗證的結論。細節見各分卷。
+
+1. **線路格式**：`KSerializer` 在關閉 tagging 模式下為**大端序純二進位**；`bool` 佔 1 byte；`wstring` 前導 `DWORD` 為**位元組長度**；
+   容器先寫 `DWORD` 元素數。
+2. **封包外框**：TCP 上為 `USHORT totalLen`（**小端序**）＋ `KSecureBuffer` 記錄；記錄內含 `SPI(2 LE) + Seq(4 LE) + IV(8) +
+DES-CBC(payload+pad+padlen) + ICV(10 bytes, HMAC-MD5 截斷)`。
+3. **上限**：`MAX_PACKET_SIZE = 32768`；心跳 15 秒；zombie 判定 60 秒。
+4. **訊息規模**：`EGS_*` 728 個、`SC_*`／伺服器事件 `E_*` 合計 3383 個 EventID 槽；`DBE_*` 744 個。
+5. **訊息派送**：EventID 之 `u_short` 值域連續；同層級就地處理，往低層級入 `KActorManager` 佇列，往高層級交 `ProxyManager::SendPacket`。
+6. **KOM v0.3**：72 bytes 前綴（magic 52 bytes + `fileCount` + `compress` + `fileTime` + `adler32(XML)` + `headerSize`）＋ UTF-8 XML 索引；
+   資料區塊偏移 = 先前所有 `CompressedSize` 之和；`Algorithm 0 = zlib`、`1 = LZMA`；`Checksum` 為 Adler-32。
+7. **`.ess`**：**磁碟上兩種編碼** —— KR 版（`X2Viewer/General.ess`）為 UTF-16LE + BOM `FF FE`；HK/TW 出貨版（`data/general.ess`）為 UTF-8 + BOM `EF BB BF`。解碼後每行 `index\ttext`，**每個字元（Unicode 碼位）XOR 0x10**，`\n` 轉 CRLF，index 必須等於 0,1,2,…。
+8. **Lua 加密**：KOM 內的 `.lua`/`.tet` 以 `XORDecrypt` 解（5 個 32-bit key 輪替，每 4 bytes 一組，key 皆再 XOR `XOR_KEY49`），
+   另有 `X2OPTIMIZE_ENFORCE_IMPORTANT_DATA_ENCRYPTION` 版的 CRC 加鹽變體（`XORCRCDecrypt`，鍵入檔名＋檔案大小）。
+9. **網格**：客戶端用 `D3DXLoadMeshFromXInMemory` / `D3DXLoadMeshHierarchyFromXInMemory`；
+   資產中同時存在 **text `.x`（`xof 0303txt`）與 binary `.x`（`xof 0302bin`）**，以及自訂 `KSM `（`KOGSKINNEDMESH`）、`XET `、`.tet`（Lua）。
+10. **資料驅動**：伺服器所有遊戲數值都來自 Lua 資料表，經 `CXSL*` 單例解析；**沒有任何數值硬編碼在 C++**。
+    共 **100 個 `RegScriptName("X.lua")` 註冊**，但其中 **只有 64 個在 `KncWX2Server/ServerResource/`**，
+    另 **36 個由 `KAutoPath` 從客戶端的 `dat/Script`（KOM 內）載入** —— 包括最關鍵的 `Item.lua`、`SkillData.lua`、
+    `NPCTemplet.lua`、`ExpTable.lua`。伺服器與客戶端**共用同一批資料檔**（`05_gamedata.md` §2）。
+11. **協定雙棧**：本規格要求 legacy 相容層（供舊客戶端／工具互通）與新協定（WebSocket/HTTP2 + TLS + TypedArray 二進位）並存，
+    核心遊戲邏輯與訊息語意共用同一份定義。
+12. **資產策略**：不做離線轉檔；Bun 端 `KomArchive` 直接讀 173 個 `dataXXX.kom`（約 3 GB），
+    按需解壓、以 HTTP/WebSocket 串流給 WebGPU 客戶端。
+
+---
+
+## 9. 不在範圍內
+
+- 反作弊 SDK 的等效實作：`HShield`（AhnLab）、`XTRAP`、`IGA`、`nProtect` 類 DLL 一律不重寫；
+  以伺服器端權威驗證（見 `07_server.md` §9）取代。
+- 平台金流/OTP/實名認證等外部整合：`NexonModule`、`NexonBilling*`、`NexonSOAP*`、`KOG_BILLING`、`AS_OTP`
+  僅在 `07_server.md` 以「介面樁（stub）」形式描述，不實作。
+- 補丁器（`X2Patcher`）與 KOM 打包工具（`X2MassFileTool`）的**使用者介面**；
+  但 KOM 讀取邏輯必須實作（`04_assets.md`）。
+- 2014 年之後的 Elsword 版本內容（角色、技能平衡、副本）。
