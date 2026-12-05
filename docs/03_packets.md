@@ -855,10 +855,10 @@ DECL_DATA( KPVPUserSimpleInfo ) {
 
 ## 4. 訊息分類目錄（依功能）
 
-以下為 **3,384** 個 EventID 槽中「最常用於重寫」的分類骨架。完整清單以 `EventID_*.h` 為準。
+以下為 **3,386** 個 EventID 槽中「最常用於重寫」的分類骨架。完整清單以 `EventID_*.h` 為準。
 ⚠️ 輪次 31 更正：輪次 26 曾改為 3,448，那是**六檔去重相異名**（含 165 行被 `//` 註解者），
-不是槽位數。槽位的正確定義是「生效行數 + `#include` 展開」，權威值 **3,384**
-（`tools/expand_eventid.py`），真實訊息 ID **3,381**。
+不是槽位數。槽位的正確定義是「生效行數 + `#include` 展開」，權威值 **3,386**
+（`tools/expand_eventid.py`），真實訊息 ID **3,383**。
 
 ### 4.1 連線與驗證（`EGS_*`，id 21–60）
 
@@ -1086,7 +1086,7 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 
 | 項目 | 舊系統 | 新系統 |
 |---|---|---|
-| EventID 槽位 | **3,384**（3 哨兵 + 2 別名；真實訊息 ID 3,381） | 3,384 個常數，須凍結 |
+| EventID 槽位 | **3,386**（3 哨兵 + 2 別名；真實訊息 ID 3,383） | 3,386 個常數，須凍結 |
 | 其中「幽靈包」（有 ID 無 struct） | **245** | 保留空槽 + 標記「已知無效」 |
 | 序列化 schema 總量 | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`；見 §8.1.5） | 1,947 個 schema |
 | `typedef` 別名訊息 | **417**（指向 192 種型別，`KPacketOK` 佔 142） | 共用 schema + 別名表 |
@@ -1106,7 +1106,7 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 > —— 跨檔的比同檔的更難發現（單檔掃描看不到）。建議的自動化流程：
 
 1. 用真正的 preprocessor（clang `-E` 或本卷附的模擬器）展開 `ServerDefine.h`
-2. 展開三個 `EventID_*.h` → 得到 3,384 筆 `(name, id, 來源行號)`
+2. 展開三個 `EventID_*.h` → 得到 3,386 筆 `(name, id, 來源行號)`
 3. 展開六個 `*Packet*.h` → 得到 `(struct, 欄位, 來源行號, guard 狀態)`
 4. 對撞 `.cpp` 的 `SERIALIZE_DEFINE_PUT` → 驗證「每支 `PutInto` 都吃的到對的 struct」
 5. **人工複核**：15 組同檔分歧 + 1 組跨檔互補 + 245 個幽靈 + 417 個 `typedef`
@@ -1249,7 +1249,7 @@ DECL_PACKET( EGS_SELECT_UNIT_ACK )
 | **全 repo 從未定義**（10） | `ADD_RENA_SYSTEM`、`EFFECT_TOOL`、`SERV_COUNTRY_IN`、`SERV_DUNGEON_ROOM_USER_CHECK`、`SERV_EVENT_CHUNG_GIVE_ITEM`、`SERV_EVENT_PET_INVENTORY`、`SERV_EVENT_QUEST_CHUNG_PVP_KILL`、`SERV_EVENT_VC`、`SERV_INTEGRATE_THE_CHANNEL_INFO`、`SERV_SOUTH_AMERICA` |
 | **只有 `//#define`**（75） | `SERV_GUILD_FIND_AD`、`SERV_NEXON_COUPON_SYSTEM`、`SERV_COUNTRY_PH/TH/US/BR/CN`、`SERV_RECRUIT_EVENT_BASE`、`SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB`、`SERV_EVENT_COBO_DUNGEON_AND_FIELD`、`SERV_COUPON_EVENT`、`SERV_EVENT_BINGO`、`SERV_ITEM_ACTION_BY_DBTIME_SETTING`、`SERV_JUMPING_CHARACTER`… 等 |
 
-⇒ **重寫時的 schema 數量分母是 1,947，不是 2,090，也不是 3,384。（§8.1.5 修正）**
+⇒ **重寫時的 schema 數量分母是 1,947，不是 2,090，也不是 3,386。（§8.1.5 修正）**
 
 #### 8.1.8 🔴 輪次 36 全量重測：同檔重複的真值，以及文件漏掉的「跨檔」問題
 
@@ -1911,7 +1911,7 @@ payload 就是目標角色的 UID。**這類事件最容易在重寫時被誤判
 
 #### 錯誤 4：**554 個 struct 沒有任何 handler 用到**（嚴重）
 
-用**完整的 handler 巨集集合**（見下方清單）對 3,384 個 EventID 逐一比對：
+用**完整的 handler 巨集集合**（見下方清單）對 3,386 個 EventID 逐一比對：
 
 | `_IMPL_ON_FUNC` / `IMPL_ON_FUNC` / `IMPL_ON_FUNC_NOPARAM` | 實作 |
 | `_DECL_ON_FUNC` / `DECL_ON_FUNC` / `DECL_ON_FUNC_NOPARAM` | 宣告 |
@@ -1933,7 +1933,7 @@ payload 就是目標角色的 UID。**這類事件最容易在重寫時被誤判
 
 | 用途 | **舊寫法（錯）** | **新寫法（可驗證）** |
 |---|---|---|
-| 訊息 ID 映射 | 3,381 | **3,384 個槽位**（含 3 哨兵 + 2 別名；真實訊息 ID 3,381） |
+| 訊息 ID 映射 | 3,383 | **3,386 個槽位**（含 3 哨兵 + 2 別名；真實訊息 ID 3,383） |
 | 封包 schema 工作量 | 1,856 | **1,688 個活的 `DECL_PACKET`** + 259 個活 `DECL_DATA` = **1,947** |
 | 有 handler 的訊息 | — | **1,467**（兩者皆有） |
 | 宣告了但無 handler（僅此路徑） | — | **554**（⚠️ **不代表死訊息**，見 §8.1.6） |
@@ -2649,7 +2649,7 @@ break
 
 | 問題 | 數字 | 來源 |
 |---|---|---|
-| 協定上有幾個訊息 ID？ | **3,381**（槽位 3,384） | §1.2.2（preprocessor 展開） |
+| 協定上有幾個訊息 ID？ | **3,383**（槽位 3,386） | §1.2.2（preprocessor 展開） |
 | 有幾個**序列化 schema**？ | **1,947** | §8.1.5（1,688 + 259） |
 | 有幾個**具名訊息型別**？ | **2,364**（相異名 **2,357**） | 1,947 + 417 個 `typedef` 宣告（相異名 410，§8.2） |
 | 有幾份**序列化實作**要搬？ | **2,403** | `KncWX2Server/` 的 `SERIALIZE_DEFINE_PUT`（活） |
@@ -2759,4 +2759,4 @@ namespace SerializeHelper {
 > 對應 2,403 支 `PutInto`/`GetFrom` 實作（約 4,806 個函式，**全 repo 口徑**；
 > 若只算 3 個主封包 `.cpp` 是 2,024）。**
 >
-> **但 migration 必須保留 3,384 個 EventID 槽位，並對 245 個幽靈包留下「已知空槽」標記。**
+> **但 migration 必須保留 3,386 個 EventID 槽位，並對 245 個幽靈包留下「已知空槽」標記。**
