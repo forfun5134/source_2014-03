@@ -208,9 +208,13 @@ DES-CBC(payload+pad+padlen) + ICV(10 bytes, HMAC-MD5 截斷)`。
 9. **網格**：客戶端用 `D3DXLoadMeshFromXInMemory` / `D3DXLoadMeshHierarchyFromXInMemory`；
    資產中同時存在 **text `.x`（`xof 0303txt`）與 binary `.x`（`xof 0302bin`）**，以及自訂 `KSM `（`KOGSKINNEDMESH`）、`XET `、`.tet`（Lua）。
 10. **資料驅動**：伺服器所有遊戲數值都來自 Lua 資料表，經 `CXSL*` 單例解析；**沒有任何數值硬編碼在 C++**。
-    共 **100 個 `RegScriptName("X.lua")` 註冊**，但其中 **只有 64 個在 `KncWX2Server/ServerResource/`**，
-    另 **36 個由 `KAutoPath` 從客戶端的 `dat/Script`（KOM 內）載入** —— 包括最關鍵的 `Item.lua`、`SkillData.lua`、
-    `NPCTemplet.lua`、`ExpTable.lua`。伺服器與客戶端**共用同一批資料檔**（`05_gamedata.md` §2）。
+    共 **151 個相異 `RegScriptName("X.lua")`**（輪次 51 重測；舊文寫 100），其中
+    **81 個在 `KncWX2Server/ServerResource/`**（六個 region 聯集），
+    另 **70 個靠 `SimLayer:AddPath("...\ClientScript")` 這條搜尋路徑取得** ——
+    包括最關鍵的 `Item.lua`、`SkillData.lua`、`NPCTemplet.lua`、`ExpTable.lua`。
+    伺服器與客戶端**共用同一批資料檔**（`05_gamedata.md` §14.0）。
+    ⚠️ 舊文寫「64／36」且說「從 KOM 內載入」—— **`KAutoPath` 不做 KOM 解包**，
+    它只是把目錄加進檔案搜尋清單（`KAutoPath.cpp:5-8`、`SimLayer.cpp:163-165`）。
 11. **協定雙棧**：本規格要求 legacy 相容層（供舊客戶端／工具互通）與新協定（WebSocket/HTTP2 + TLS + TypedArray 二進位）並存，
     核心遊戲邏輯與訊息語意共用同一份定義。
 12. **資產策略**：不做離線轉檔；Bun 端 `KomArchive` 直接讀 173 個 `dataXXX.kom`（約 3 GB），

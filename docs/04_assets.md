@@ -853,6 +853,11 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 
 **主要分類**：
 
+> 🚨 **這整張表的檔名都在「客戶端 `ClientScript`」目錄內，本 repo 沒有。**
+> 伺服器透過 `SimLayer:AddPath("...\ClientScript")` 取得它們
+> （`config_gs_TW_SERVICE.lua:97`；機制見 `05_gamedata.md` §14.0(b)）。
+> **不要在 repo 裡找這些檔。**
+
 | 類別 | 範例 |
 |---|---|
 | 設定 | `Config.lua`、`Config_TW_SERVICE.lua`、`Config_HK_SERVICE.lua` |

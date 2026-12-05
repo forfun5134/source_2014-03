@@ -2037,7 +2037,42 @@ C++ 中**沒有任何公式**產生這些值；它是企劃填的（或用 Excel
 ⇒ 舊文寫「**100 個 Lua 檔案全部保留**」，**不等於以上任何一個數字**
 （不是 77、不是 91、不是 151、也不是 719）。**這個 100 沒有可追溯的來源。**
 
-#### (b) 🚨 70 個被引用但**全 repo 都找不到**的檔案
+#### (b) ⚠️ 70 個被引用但不在 `ServerResource/` 的檔案 —— **它們在另一台機器的 `ClientScript`**
+
+> 🚨 **輪次 51 重大修正：本小節初稿（輪次 49）把這 70 個檔寫成「失蹤」，
+> 那是錯的。正確理解是「本來就不該在 repo 內」。**
+>
+> **證據**：`config_gs_TW_SERVICE.lua:96-97`（TW 服務的實際設定）：
+>
+> ```lua
+> SimLayer:AddPath( "C:\\ELS_Server\\ServerResource" ) -- server script
+> SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
+> ```
+>
+> `KSimLayer::AddPath`（`SimLayer.cpp:163-165`）→ `KAutoPath::AddPath`
+> （`KAutoPath.cpp:5-8`）只是把路徑推進 `g_vecAddPath`，
+> **然後 `KAutoPath` 建構時把這些目錄全部加入搜尋清單** ——
+> 也就是說**「client script」是一個與 `ServerResource` 平行的搜尋根目錄**。
+>
+> 全 repo 的 config 裡共有 **216 條 `AddPath(...) -- client script`** 與
+> **435 條 `AddPath`** ⇒ **這是設計上的常態，不是缺漏。**
+>
+> ⇒ **伺服器與客戶端共用同一批資料檔**：`Item.lua`／`SkillData.lua`／
+> `NPCTemplet.lua` 等「只在客戶端」的表，是靠 `ClientScript` 這條搜尋路徑取得的。
+> **repo 內只有伺服器端的那 81 個，客戶端的 70 個從未進這個 repo。**
+>
+> | 口徑 | 數字 |
+> |---|---|
+> | 程式引用相異 `.lua` | **151** |
+> | 其中在 `ServerResource/`（六 region 聯集） | **81** |
+> | 其中須由 `ClientScript` 提供 | **70** |
+>
+> ✅ **這與 `00_overview.md:212` 的敘述同一方向**（該處寫「64 在 `ServerResource/`、
+> 36 由客戶端載入」）——**方向對，但數字已過時**（實際 81／70）。
+> 舊文的「64／36」應更正為 **81／70**。
+
+以下清單的意義因此改為：**「這 70 個要從客戶端 repo 或 KOM 取得」**，
+而不是「repo 有缺漏」。
 
 以 TW 服務為例，`CnSimLayer.cpp` 等處的 `RegScriptName("...")` 逐一比對
 `ServerResource/TW/` 後，**缺 75 個**；即使把 6 個 region 全部聯集起來
@@ -2076,9 +2111,14 @@ WishListNoItem.lua        config_rb.lua
 4. `ScriptData/*.xls*`（Excel 母表）**存在** ⇒ 資料的「來源」在 repo 內，
    但「執行期產物」不在。
 
-⇒ **正確理解：`ServerResource/` 是一份「部分」的執行期快照。**
+⇒ **正確理解：`ServerResource/` 只放「伺服器專屬」的表；
+「伺服器與客戶端共用」的表放在另一棵 `ClientScript` 目錄樹，那是另一個 repo／另一台機器。**
 `Item.lua` 這種檔案是 `ItemTemplet.xlsm` 經 **`Lua생성` / `Gen Script`** sheet
-匯出後的產物（§10.3），**產物沒進版控，母表進了**。
+匯出後，**同時佈署到 `ServerResource`（若有）與 `ClientScript`**。
+
+⚠️ **重新檢視「四重確認」的意義**：那四項（`find`=0、git 無刪除、非 gitignore、母表在）
+**依然都成立**，但它們證明的是「這些檔不在 este repo」，
+**不是**「這些檔不存在」或「匯出管線壞了」。
 
 #### (c) 🚨 缺檔不會讓伺服器啟動失敗（很容易誤判）
 
@@ -2116,9 +2156,13 @@ QueueingEventToMailManager( EMAIL_SEND_EMAIL_NOT, kPacket );
 
 | 原本設想（§14.1） | 現實 |
 |---|---|
-| 「100 個 Lua 全部保留，轉成 JSON」 | **只有 77 個（TW）可用**；**70 個要從 Excel 重新匯出或跟原廠要** |
-| 「所有 ID 數值凍結」 | **`Item.lua` 不在** ⇒ 3,984 筆道具 ID **無法從 repo 取得**，只能從 `ItemTemplet.xlsm` 反推 |
-| 「用 `Item.lua` vs Excel 對帳」（§14.4） | **`Item.lua` 不存在 ⇒ 這個 CI 測試寫不出來**（見 §14.4 註記） |
+| 「100 個 Lua 全部保留，轉成 JSON」 | 伺服器端 **81** 個在本 repo；另有 **70** 個在**另一棵 `ClientScript` 目錄樹**（`ClientScript` 的內容**也不在本 repo**） |
+| 「所有 ID 數值凍結」 | `Item.lua` 在 `ClientScript`，本 repo 沒有 ⇒ **要嘛取得該目錄，要嘛從 `ItemTemplet.xlsm` 重新匯出** |
+| 「用 `Item.lua` vs Excel 對帳」（§14.4） | 本 repo 內沒有 `Item.lua` ⇒ **這個 CI 測試在這裡寫不出來**（見 §14.4 註記） |
+
+> 🔑 **重寫的第一步不是寫程式，是「把兩棵目錄樹湊齊」**：
+> `ServerResource/`（本 repo，81 個）＋ `ClientScript/`（**不在本 repo**，70 個）。
+> 只拿到其中一棵，伺服器起來時會有 **70 個表是空的**，而且**只會寄一封警告信**（§14.0(c)）。
 
 ### 14.1 不變的部分
 

@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 50。
+> 最後更新：輪次 51。
 
 ---
 
@@ -1361,6 +1361,100 @@ len(re.findall(r'\bDECL_PACKET\s*\(', stripped))
 | `1,647` ↔ 563+138+946 | ✅ 精確 |
 | 19 ↔ `BOOST_STATIC_ASSERT` | ✅ 編譯期強制 |
 
+### 3.1q 輪次 51：全 docs 的「檔案引用」系統性稽核 —— 並推翻我上一輪的結論
+
+新增工具 `tools/audit_doc_file_refs.py`：抽出 12 份文件所有反引號 code span，
+過濾出像檔案路徑的字串，逐一驗證存在性。
+
+#### (a) 工具輸出（可重現）
+
+```
+OK         633
+SKIP        25
+PATTERN    108
+BASE      1618
+MISSING    253        （相異 110 個）
+```
+
+| 類別 | 意義 |
+|---|---|
+| `OK` | 路徑直接存在 |
+| `SKIP` | 外部／產物路徑（`.kom`、`node_modules`、`D:\`） |
+| `PATTERN` | 通配（`X2Lib/*.cpp`）或佔位符（`config_gs_<TAG>.lua`）—— **不是單一檔案** |
+| `BASE` | 路徑不對但同名檔存在（EX：`BaseServer.cpp` → `KncWX2Server/Common/BaseServer.cpp`） |
+| `MISSING` | 完全找不到 |
+
+#### (b) 🚨🚨 **推翻輪次 49 的「70 個 Lua 失蹤」結論**
+
+輪次 49 我斷定「70 個被引用的 Lua 在 repo 內**失蹤**」，並寫成「資料層重寫的最大阻塞」。
+**這個結論是錯的。** 真相在 TW 服務的設定檔裡：
+
+```lua
+-- KncWX2Server/GameServer/config/TW/config_gs_TW_SERVICE.lua:96-97
+SimLayer:AddPath( "C:\\ELS_Server\\ServerResource" ) -- server script
+SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
+```
+
+**伺服器有一個「第二棵資料目錄」`ClientScript`**，靠 `KSimLayer::AddPath`
+（`SimLayer.cpp:163-165`）→ `KAutoPath::AddPath`（`KAutoPath.cpp:5-8`）
+加進 `g_vecAddPath`，再由 `KAutoPath` 建構時併入搜尋清單。
+
+全 repo 的 config 裡共 **216 條 `AddPath(...) -- client script`**、**435 條 `AddPath`**
+⇒ **「兩棵目錄樹」是設計常態，不是缺漏。**
+
+| 口徑 | 數字 | 說明 |
+|---|---|---|
+| 程式引用相異 `.lua` | **151** | regex 抓 `"X.lua"` |
+| 在 `ServerResource/`（六 region 聯集） | **81** | 本 repo 有的 |
+| 須由 `ClientScript` 提供 | **70** | **不在本 repo，但也不是「遺失」** |
+
+✅ **與 `00_overview.md` 的方向一致**：該處早寫「64 在 `ServerResource/`、36 由客戶端載入」
+—— **方向完全正確，只是數字過時**。已更正為 **81／70**。
+
+⚠️ **同時更正該處一個技術錯誤**：舊文說「由 `KAutoPath` 從客戶端的
+`dat/Script`（**KOM 內**）載入」。但 `KAutoPath.cpp` **完全沒有 KOM 解包邏輯**，
+它只是把**磁碟目錄**加進 `m_vecDirectory`。⇒ **`KAutoPath` 不從 KOM 讀任何東西。**
+
+🔑 **我的方法錯誤**：輪次 49 我用「檔案不在 repo ⟹ 失蹤」這個推論，
+**沒有先去 grep `AddPath`／`KAutoPath`**。這是**把「不在這個 repo」誤當成「不存在」**。
+⇒ **新規則：斷言「檔案失蹤」前，必須先查它是否由某個 `AddPath`／搜尋路徑提供。**
+
+#### (c) BASE 1,618 處：全是「省略目錄前綴」，**不是錯**
+
+`BaseServer.cpp` → `KncWX2Server/Common/BaseServer.cpp`、
+`ItemTemplet.xlsm` → `ScriptData/ItemTemplet.xlsm`、
+`Always.h` → `KTDXLIB/Always.h` …
+
+⇒ **文件習慣省略目錄**，這在文件寫作上是可接受的（且 §0 有給頂層結構）。
+**不算缺陷**，但**重寫時若要自動比對，必須先做 basename 解析**。
+
+#### (d) MISSING 110 個相異項的實際分類
+
+| 類別 | 例子 | 判定 |
+|---|---|---|
+| **`ClientScript` 提供的表**（最大宗） | `Item.lua`(26)、`SkillData.lua`(14)、`NPCTemplet.lua`(10)、`UnitTemplet.lua`(9)、`NPCStat.lua`(7)、`SetItem.lua`(7)、`DungeonData.lua`(6)… | ✅ 正確敘述，只是不在本 repo |
+| **Excel 內嵌 VBA 模組** | `Item.bas`(12)、`MakeStringTable.bas` | ✅ 正確（在 `vbaProject.bin` 內，見 R47） |
+| **出貨版資產（明確標示）** | `data/general.ess`(9)、`UIEdge.tga`、`xxx.tga` | ✅ 正確（文件已寫「HK 出貨版」） |
+| **KOM 內／外部工具產物** | `GameClient.exe`、`x2.exe.c`、`manifest-000.json` | ✅ 正確 |
+| **少數真的有問題** | 見 (e) | ⚠️ |
+
+#### (e) 唯一確認的實質問題：`04_assets.md` §7.2 的「範例」表未標示來源
+
+`04_assets.md:857-868` 有一張「客戶端 Lua 分類」表，列出
+`Config.lua`／`Enum.lua`／`SkillData.lua`／`Item.lua`… 等 **範例檔名**，
+但**整段沒有寫「這些在 `ClientScript` 內」**。讀者會以為 repo 內有。
+⇒ 已在該處補一行說明（見下方修正）。
+
+#### (f) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| 151 = 81 + 70 | ✅ 精確 |
+| `ClientScript` 路徑 ↔ `00_overview.md` 的「客戶端 script」 | ✅ 同一概念 |
+| `KAutoPath.cpp` 有無 KOM 解包 | **無**（只有 `GetCurrentDirectoryA` + `m_vecDirectory.push_back`）✅ |
+| config 內 `AddPath` 216 條 client script ↔ 是否為常態 | ✅ 216/435 = 50% |
+| `Item.bas` 在 `vbaProject.bin` ↔ R47 的 `olevba` 結果 | ✅ 吻合（33 模組） |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1537,7 +1631,7 @@ len(re.findall(r'\bDECL_PACKET\s*\(', stripped))
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 86 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 89 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1627,6 +1721,9 @@ len(re.findall(r'\bDECL_PACKET\s*\(', stripped))
 | 84 | `05` §14.1 | 「所有 ID 數值凍結」隱含可取 | **`Item.lua` 等 70 檔不存在**，道具 ID 只能從 Excel 反推 | 四重確認 | 重寫前提不成立 |
 | 85 | `05` §14.4 | CI 測試 `lua vs excel consistency` | `Item.lua` 不存在 ⇒ **測試必然失敗** | 檔案存在性 | 且兩份 Excel 自己就不一致 |
 | 86 | `05` §14（整節） | 未提「缺檔不影響啟動」 | `OPEN_SCRIPT_FILE` 只印 log + 寄警告信，**伺服器照常啟動** | `SimLayer.h:22` + `BaseServer.cpp:521-560` | 靜默空表是最難除錯的狀態 |
+| 87 | `00` §7 | 「100 個 `RegScriptName` 註冊；64 在 `ServerResource/`、36 從 KOM 載入」 | **151** 個引用；**81** 在 `ServerResource/`、**70** 由 `ClientScript` 目錄提供 | regex + `AddPath` grep | 數字過時 + 機制描述錯 |
+| 88 | `00` §7 | 「`KAutoPath` 從客戶端的 `dat/Script`（**KOM 內**）載入」 | `KAutoPath.cpp` **無任何 KOM 解包**，只把磁碟目錄加入搜尋清單 | 讀 `KAutoPath.cpp:5-60` | 機制誤述 |
+| 89 | `05` §14.0(b)（輪次 49 我自己寫的） | 「70 個 Lua **失蹤**、重寫最大阻塞」 | 實際由 `SimLayer:AddPath("...\ClientScript")` 提供，**設計常態** | `config_gs_TW_SERVICE.lua:96-97` | **我自己的誤判，已推翻並改寫** |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
