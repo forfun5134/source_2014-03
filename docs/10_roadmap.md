@@ -828,7 +828,10 @@ test('data042.kom header', async () => {
 | `EXTRA_DAMAGE_TYPE` | 115 個 | `06_gameplay_client.md` |
 | `InputData` bool | 76 個（19 鍵 × 4 態） | `06_gameplay_client.md` |
 | 隨機數表 | 32,000 個 `USHORT` | `09_webgpu_client.md` |
-| SimLayer tick | 1 ms（`WaitForSingleObject`） | `07_server.md` |
+| SimLayer tick | 1 ms（`WaitForSingleObject`） | `07_server.md` §1.1 |
+| `GSSimLayer` 追加子系統 | 15 個呼叫點；TWHK 實際生效 **12**（3 個巨集未定義） | `07_server.md` §1.2 |
+| `KActorManager::Tick` 順序 | 走訪 → 先刪 → 後增（新增/刪除延後一輪） | `07_server.md` §1.2 |
+| ODBC 字串上限 | 1,023 bytes / **511 wchar**（固定 1,024 緩衝） | `07_server.md` §8.2.2 |
 | TR 工作執行緒 | 6 | `07_server.md` |
 | 可執行檔 | 7 個（6 伺服器 + `X2`） | `07_server.md` |
 | `exec dbo.*` SP 呼叫 | 1,194 | `08_database.md` |

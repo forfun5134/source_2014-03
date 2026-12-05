@@ -110,26 +110,67 @@ void KSimLayer::Tick() {
 }
 ```
 
-`KGSSimLayer::Tick()`（GameServer）在其後追加 **14 個子系統**（`GameServer/GSSimLayer.cpp:1287-1381`）：
+`KGSSimLayer::Tick()`（GameServer，`GameServer/GSSimLayer.cpp:1287-1381`）在其後**依序**追加。
+該區間內一共有 **16 個呼叫點**，分成三類：
 
-| 順序 | 子系統 | 週期 |
+| 類別 | 數量 | 說明 |
 |---|---|---|
-| 1 | `KSimLayer::Tick()` | 每 tick |
-| 2 | `SiKBillManager()->Tick()` | 每 tick（`SERV_GLOBAL_BILLING`） |
-| 3 | `SiKGASHBillingTCPManager()->Tick()` | 每 tick（TW） |
-| 4 | XTRAP 地圖重載 | **120 秒** |
-| 5 | `SiKProxyManager()->Tick()` | 每 tick |
-| 6 | `SiKReleaseTickManager()->Tick()` | 每 tick |
-| 7 | `SiKGameEventManager()->Tick()` | 每 tick |
-| 8 | `SiKAbuserLogManager()->Tick()` | 每 tick |
-| 9 | `SiKStringFilterManager()->Tick()` | 每 tick |
-| 10 | `SiKPartyManager()->Tick()` | 每 tick |
-| 11 | `SiKChannelManager()->Tick()` | 每 tick |
-| 12 | 異常原因回報 | **3,600 秒** |
-| 13 | `SiKHackingProtectionManager()->Tick()` | 每 tick |
-| 14 | `SiKMornitoringManager()->Tick_GSSimLayer()` | 每 tick |
-| 15 | `SiKPacketMornitoring()->Tick()` | 每 tick |
-| 16 | `SiKEventDelaySystemManager()->Tick()` | 每 tick |
+| `Xxx()->Tick()` 呼叫 | **14**（含第 1 項 `KSimLayer::Tick()` 本身） | 真正的子系統 tick |
+| 非 Tick 的**定時**動作 | **2** | XTRAP 重載（120 s）、異常原因回報（3,600 s） |
+| ⇒ 扣除第 1 項後的「追加」 | **15** | 13 個 Tick + 2 個定時 |
+
+⚠️ 其中 **3 項在 TWHK 服務版根本不存在（巨集未定義）** ⇒ **實際生效 12 項**
+（11 個追加 Tick + 1 個定時回報）。必須逐項標明，否則重寫時會多做或少做：
+
+| # | 呼叫 | 巨集條件 | TWHK 服務版 | 週期 |
+|---|---|---|---|---|
+| 1 | `KSimLayer::Tick()` | — | ✅ | 每 tick |
+| 2 | `SiKBillManager()->Tick()` | `SERV_GLOBAL_BILLING` | ✅（`ServerDefine.h:4613`） | 每 tick |
+| 3 | `SiKGASHBillingTCPManager()->Tick()` | + `SERV_COUNTRY_TW` | ✅（TW 專屬分支） | 每 tick |
+| 4 | XTRAP 地圖重載 | `SERV_USE_XTRAP` **且** `SERV_XTRAP_MAP_LOADING_AUTOMATION` | ❌ **只在 `ServerDefine_US.h:13/18`** | 120 秒 |
+| 5 | `SiKProxyManager()->Tick()` | — | ✅ | 每 tick |
+| 6 | `SiKReleaseTickManager()->Tick()` | `SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB` | ❌ **全 repo 未定義** | 每 tick |
+| 7 | `SiKGameEventManager()->Tick()` | — | ✅ | 每 tick |
+| 8 | `SiKAbuserLogManager()->Tick()` | — | ✅ | 每 tick |
+| 9 | `SiKStringFilterManager()->Tick()` | `SERV_STRING_FILTER_USING_DB` | ❌ **全 repo 未定義**（JP 檔內是註解） | 每 tick |
+| 10 | **`SiKPartyManager()->Tick()`** | **`#ifdef SERV_CHANNEL_PARTY` → `#else`** | ✅ **反向邏輯，見下** | 每 tick |
+| 11 | `SiKChannelManager()->Tick()` | — | ✅ | 每 tick |
+| 12 | 異常原因回報 `SendToDBAbnormalReason()` | `ABNORMAL_REASON` | ✅（`ServerDefine.h:51`） | 3,600 秒 |
+| 13 | `SiKHackingProtectionManager()->Tick()` | `SERV_HACKING_TOOL_LIST` | ✅（`:187`） | 每 tick |
+| 14 | `SiKMornitoringManager()->Tick_GSSimLayer()` | `SERV_MORNITORING` + 執行期旗標 `IsConnectionMornitoringEnable()` | ✅（`:530`） | 每 tick |
+| 15 | `SiKPacketMornitoring()->Tick()` | `SERV_SIMLAYER_TICK_PERFORMANCE_CHECK` | ✅（`:1565`） | 每 tick |
+| 16 | `SiKEventDelaySystemManager()->Tick()` | `SERV_OPEN_RANDOM_CUBE_DELAY_SYSTEM` | ✅（`:2106`） | 每 tick |
+
+（表列 1–16 是**原始碼中的出現順序**。#4/#6/#9 在 TWHK 不存在 ⇒
+生效的是 #2/#3/#5/#7/#8/#10/#11/#12/#13/#14/#15/#16，共 **12 項**
+＝ 11 個追加 Tick + #12 的 3,600 秒定時回報。）
+
+⚠️ **#10 是本檔案最容易寫錯的一行 —— 巨集是「反向」的**：
+
+```cpp
+#ifdef SERV_CHANNEL_PARTY
+    // ← 這裡是空的！什麼都不做
+#else
+    SiKPartyManager()->Tick();
+#endif
+```
+
+也就是說 **`SERV_CHANNEL_PARTY` 已定義（`ServerDefine.h:201`，服務版啟用）時，
+GameServer 反而「不」執行 `SiKPartyManager::Tick()`** —— 因為隊伍管理已搬到 **CenterServer**
+（`CenterServer/CnPartyUser.h:15`、`CnRoomManager.cpp:337`、`CnServer.cpp:189/316`、
+`CnUser.cpp:190` 都用同一個巨集）。
+
+⇒ **重寫時必須把 `PartyManager` 放在 CenterServer，不是 GameServer。**
+判讀方式：讀 `#ifdef` 的 `#else` 分支，不要只看縮排。
+
+⚠️ **#4 / #6 / #9 是「看起來有、其實沒有」的三項**：
+它們的巨集在 TWHK 編譯組態下**根本沒有定義**，所以整段程式碼不存在。
+若照著 `GSSimLayer.cpp` 的原文抄進新系統，會多出三個空轉子系統
+（XTRAP 重載每 120 秒白跑一次、`ReleaseTickManager` 每 tick 白鎖一次、字串過濾每 tick 白檢查一次）。
+`SERV_COUNTRY_TW` 也不在 `KncWX2Server` 的任何 `.vcxproj` 裡 ——
+伺服器端是在 `ServerDefine.h:4570-4575` 的 `SERV_INT_INTERNAL` 區塊
+或外部建置命令列給的；**repo 內的伺服器 `.vcxproj` 沒有任何 `PreprocessorDefinitions` 帶 `SERV_COUNTRY_*`**
+（只有客戶端側 `KTDXLIB_2010.vcxproj:842/1372/1435/1609` 有 `SERV_COUNTRY_TW`）。
 
 ⇒ **新架構必須保留「1 ms 級別的 tick 頻率」語意**：
 遊戲邏輯（房間 FSM、使用者 FSM）是「**每 tick 都可能推進**」，
@@ -138,6 +179,30 @@ void KSimLayer::Tick() {
 **建議**：新架構用 **1,000 Hz 的邏輯 tick**（`setInterval(…, 1)` 不可靠，
 改用 `performance.now()` 驅動的固定步長迴圈，一次跑 N 個 1 ms 步），
 渲染/網路各自獨立節奏。
+
+**`Tick()` 的內部順序（`Common/ActorManager.cpp:60-100`）—— 有硬性約束**：
+
+```cpp
+void KActorManager::Tick() {
+    ForEach( boost::bind( &KActor::Tick, _1 ) );   // 1) 送事件給每個 Actor
+    { lock(m_csDel); 刪除 m_vecDelReserved; }      // 2) 先刪除
+    { lock(m_csAdd); 加入 m_vecAddAct;      }      // 3) 再新增
+    // 註解原文：「必須在步驟 1. 之後，這樣 delete / insert 才不會邊走訪邊改」
+}
+```
+
+⇒ **(a) 新增/刪除一律延後到下一輪**，走訪期間容器不會變動；
+**(b) 同一輪內「先刪後增」**，所以「刪掉 A 再新增 A'（同 UID）」是安全的。
+重寫時若用 `Map` 直接迭代並就地刪除，會踩到行為差異（新 Actor 當輪就被 tick）。
+`ForEach` 本身在整個走訪期間持有 `m_csAct`（`ActorManager.cpp:95-99`），
+所以 **Actor 的 `Tick()` 內部不能再 `Add`/`Delete` 自己**（會死鎖）。
+
+**`KActor::Tick()` 實際做的事**：`KActor` 只繼承 `KSession`（`Common/Actor.h:9`），
+所以 tick 鏈是 `KSession::Tick()` → `KPerformer::Tick()`（`Performer.cpp:44-64`）：
+**把事件佇列整個抽乾**（`while(GetKEvent(spEvent)) ProcessEvent(spEvent);`），
+然後才做 destroy-reserved / 心跳檢查。⇒ **一個 Actor 在一輪 tick 內處理完它所有的待辦事件**，
+不是「每 tick 只處理一個」。佇列是 `std::queue` + `CRITICAL_SECTION`
+（`Performer.h:81-82`），且每輪會記錄歷史最大深度 `m_kMaxQueueSize`。
 
 ### 1.3 TR 執行緒池（`GameServer/TRServer.h`）
 
@@ -677,10 +742,28 @@ Common/
                      pad 1..n + padLen      HMAC-MD5 截斷
 ```
 
-- `MAX_PACKET_SIZE 32768`
-- 8 bytes DES key
-- SPI = 0 表示零金鑰（未加密）
-- 心跳 15 秒 / 僵屍判定 60 秒 / `SetPacketAuthFailLimit(100)`
+- `MAX_PACKET_SIZE 32768`（`Common/Socket/Overlapped.h:3`）
+- 8 bytes DES key、IV 8、ICV 10、block 8、`MaxExtraPadBlocks 1`
+- 心跳 15 秒（**僅 Proxy 端主動送**）/ zombie 判定 60 秒 / `SetPacketAuthFailLimit(100)`
+- 完整規格見 `02_protocol.md` §6-§8
+
+⛔ **「SPI = 0 表示零金鑰（未加密）」是錯的** —— 本規格早期版本曾這樣寫，必須更正：
+
+`SPI 0` 不是「不加密」，而是「**使用寫死的預設 SA**」。
+`KSADatabase` 建構時插入 `SPI 0 → KSecurityAssociation()`，而該物件的金鑰是
+**硬編碼的 CP949 韓文字串前 8 bytes**（`SecurityAssociation.cpp:38-39`）：
+
+| 用途 | 8 bytes（hex） |
+|---|---|
+| `m_bsAuthKey` | `C0 D3 BD C3 B7 CE B8 B8` |
+| `m_bsCryptoKey` | `C7 D8 C4 BF B5 E9 C0 FD` |
+
+⇒ **SPI 0 的封包一樣走完整的 DES-CBC + HMAC-MD5**，只是金鑰公開。
+它只用在第一個 `E_ACCEPT_CONNECTION_NOT`（此時客戶端還沒有正式金鑰），
+且**SPI 0 不做序號檢查、也不遞增序號**（`Create_notRWM` 的
+`if( !IsDefaultSPIndex() ) GetSA().IncrSequenceNum();`）。
+
+重寫時若把 SPI 0 當成「明文通道」跳過加解密，握手會直接失敗。
 
 ### 7.3 TS 重寫要點
 
@@ -719,20 +802,101 @@ class KDBLayer {
 };
 ```
 
-**`exec dbo.*` 共有 1,194 個不同的 SP 名稱**，但**不在單一檔案**：實際散在 **31 個 `.cpp`** 中（其中 27 個是 `*DBThread.cpp`，另 4 個是 `DBConnectionManager.cpp`、`StoredProcedure.cpp` 與金流模組）
+**`exec dbo.*` 共有 1,194 個不同的 SP 名稱**，但**不在單一檔案**：實際散在 **31 個 `.cpp`** 中
+（其中 27 個是 `*DBThread.cpp`，另 4 個是 `DBConnectionManager.cpp`、`StoredProcedure.cpp` 與金流模組）
 （`GSGameDBThread.cpp`、`CnGameDBThread.cpp`、`ChannelAccountDBThread.cpp`、`LoginDBThread.cpp`…）
 與 `Common/ODBC/StoredProcedure.cpp`（只有 12 處，負責通用查詢包裝）。
 ⇒ 抽 SQL 時要掃**整個 `KncWX2Server/`**，不能只讀 `StoredProcedure.cpp`。
 
+#### 8.2.1 `FETCH_DATA` 的真實語意（比「位置綁定」更嚴格）
+
+`FETCH_DATA` 只是 `try/catch` 包裝（`Common/ODBC/Odbc.h:26-41`）：
+
 ```cpp
-// 形式
-FETCH_DATA( a >> b >> c );   // 位置綁定：第 1 欄 → a，第 2 欄 → b，第 3 欄 → c
+#define THROW_INVALID_QUERY() { throw std::exception("DB Query Exception"); }
+
+#define FETCH_DATA( varlist ) {                           try { m_kODBC >> varlist; }                           catch( std::exception& ex ) { dbg::cout << … ex.what() …; }   // ★ 只印 log
+    catch( ... )               { dbg::cout << … "Unknown Exception Occured." … } }
 ```
 
-⚠️ **`FETCH_DATA` 是位置綁定** ⇒ **SP 的 `SELECT` 欄位順序就是 API 契約**。
-改 SP 時若調換欄位順序，程式會**靜默地**讀到錯的值（型別相同時不會報錯）。
+⇒ **`FETCH_DATA` 永遠不會往外拋例外，也永遠沒有回傳值。** 查詢失敗時
+變數**保持原值不動**（呼叫端通常是先 `= 0` 或 `= false` 初始化），流程繼續往下走。
+這是舊系統最典型的「靜默失敗」：SP 不存在 → 只見到一行 log → 業務邏輯拿到預設值 → 玩家看到「背包是空的」。
 
-⇒ 新架構必須把「欄位順序」寫成可測試的契約（見 `08_database.md` §7）。
+真正的讀取是 `KODBC::operator>>`，語意如下（`Common/ODBC/Odbc.cpp:629-760`）：
+
+| C++ 型別 | ODBC C 型別 | 備註 |
+|---|---|---|
+| `bool` | **`SQL_C_STINYINT`**（不是 `SQL_C_BIT`） | `val_ = !(val == 0)` ⇒ **任何非 0 都是 true** |
+| `char` / `UCHAR` | `SQL_C_STINYINT` / `SQL_C_UTINYINT` | |
+| `short` / `USHORT` | `SQL_C_SHORT` | |
+| `int` / `UINT` / `DWORD` | **`SQL_C_SLONG`**（`UINT`、`DWORD` 也是） | ⚠️ 見下方溢位說明 |
+| `float` | `SQL_C_FLOAT` | |
+| `std::string` / `std::wstring` / `char*` | `SQL_C_CHAR` / `SQL_C_WCHAR` | |
+| `KSerBuffer` | **BLOB**，走 `BLOB_DATA_PARAM_MARKER` 特例 | 圖片／序列化物件 |
+| `time_t`、`LONGLONG`、`ULONGLONG` | 各自對應 | |
+
+⚠️ **三個必須照抄的行為**：
+
+1. **每次 `operator>>` 都會 `m_usColumNum++`**（成員變數，非區域），
+   所以 `FETCH_DATA(a >> b >> c)` 依序讀第 1、2、3 欄。
+   `BeginFetch()` / `Fetch()` 每次都會把 `m_usColumNum = 0` 歸零（`Odbc.cpp:583-619`）。
+   ⇒ **SP 的 `SELECT` 欄位順序就是 API 契約**；改 SP 若調換欄位順序，
+   程式會**靜默地**讀到錯的值（同型別不會報錯）。這點新架構必須改成具名映射。
+2. **`NULL` 不是錯誤，也不會把變數清零**（`if( LenBin == SQL_NULL_DATA ) return *this;`）。
+   ⇒ 若 SP 回傳 `NULL`，變數保留**呼叫端進來的值**。多數呼叫端宣告的是未初始化的區域變數
+   ⇒ **讀到的是堆疊殘值**。重寫時若假設「NULL = 0」，某些欄位會與舊系統不同。
+3. **`DWORD` / `UINT` 用 `SQL_C_SLONG`（有號 32 位）讀取**。
+   ⇒ 資料庫中 `> 2,147,483,647` 的值（例如累計經驗、金幣、`BIGINT` 欄位）會**被截斷或溢位**。
+   這是舊系統的天花板，不是文件寫錯 —— 重寫時若要支援更大數值，屬於**行為變更**，需明確標記。
+
+`Fetch()` 的迴圈形式（`Odbc.cpp:610-619`）：
+
+```cpp
+m_usColumNum = 0;
+SQLRETURN ret = ::SQLFetch( m_hStmt );
+if( ret == SQL_NO_DATA ) EndFetch();    // SQLCloseCursor
+return SQLOK(ret);
+```
+
+⇒ **`Fetch()` 回傳 `false` 時游標已被關閉**，不能再讀；典型用法是
+`while( m_kODBC.Fetch() ) { FETCH_DATA( … ); }`，最後一輪自然結束。
+
+#### 8.2.2 ⚠️ 字串一律截斷在 1024 bytes（舊系統的硬上限）
+
+字串型別的 `operator>>` 全部用**固定 1,024 byte 堆疊緩衝**，且**沒有檢查實際長度**
+（`Odbc.cpp:899-977`）：
+
+```cpp
+KODBC& KODBC::operator >>(std::string& val_) {
+    char acBuffer[1024] = {0, };
+    *this >> acBuffer;              // sqlGetData(SQL_C_CHAR, val_, 1024, ...)
+    val_ = acBuffer;                // ← 超過 1023 的部分靜默消失
+}
+KODBC& KODBC::operator >>(std::wstring& val_) {
+    wchar_t acBuffer[1024] = {0, }; // 注意：1024 是「元素數」，但傳給 SQLGetData 的是 1024 bytes
+    *this >> acBuffer;              // ⇒ 實際只能容納 512 wchar_t
+    val_ = acBuffer;
+}
+```
+
+| 型別 | 緩衝 | **有效上限** | 後果 |
+|---|---|---|---|
+| `std::string` / `char*` | `char[1024]` | 1,023 bytes | 超過即截斷 |
+| `std::wstring` / `wchar_t*` | `wchar_t[1024]`，但傳 `1024` 當 **bytes** | **511 個 wchar（約 511 字）** | 超過即截斷 |
+
+⇒ **玩家名字、公會名、好友留言、暱稱這類欄位實際可用長度受此限制**，
+不是資料庫欄位長度決定的。重寫時若放寬，上層的封包長度假設（`wstring` 的 DWORD 長度前綴
++ UTF-16LE）可能超出既有緩衝，**必須一起檢查**。
+
+`KSerBuffer`（BLOB）反而是唯一正確處理長度的：以 `SQL_C_BINARY` **迴圈分塊讀**
+（每次 1,024 bytes）直到 `SQL_NO_DATA`（`Odbc.cpp:1005-1042`），
+⇒ 圖片、序列化物件不受 1 KB 限制。
+
+`time_t` 走 `SQL_C_TYPE_TIMESTAMP` → `struct tm` → `mktime`（`Odbc.cpp:1046-1080`），
+**用本地時區**換算，不是 UTC ⇒ 跨時區部署時時間會偏移。新架構應改存 UTC 或 `timestamptz`。
+
+⇒ 新架構必須把「欄位順序 + 型別 + NULL 語意 + 長度上限」寫成可測試的契約（見 `08_database.md` §7）。
 
 ### 8.3 三個 DSN、三條連線
 
