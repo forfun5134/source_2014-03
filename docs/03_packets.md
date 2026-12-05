@@ -1077,16 +1077,77 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 
 ## 7. 公會 / 隊伍 / 房間的成員階級
 
-從 `KUserGuildInfo::m_ucMemberShipGrade` 與 `Common/Room/*` 推得：
+### 7.1 公會階級：`SEnum::GUILD_USER_GRADE`（`Common/Enum/Enum.h:74-84`）
 
-| 值 | 意義 | 出處 |
+> 🔴 **輪次 39 重大勘誤：原本這張表是錯的。**
+> 原文寫「0=會員、1=副會長、2=會長」，且說「從 `KUserGuildInfo` 與 `Common/Room/*` 推得」。
+> 實際上原始碼有一個**明確的 enum**，不需要推：
+
+```cpp
+enum GUILD_USER_GRADE {
+    GUG_INVALID     = 0,   // 무효（無效）
+    GUG_MASTER,            // 마스터（會長）
+    GUG_SYSOP,             // 관리자（管理者／營運）
+    GUG_OLD_USER,          // 원로 길드원（資深會員）
+    GUG_VIP_USER,          // 우수 길드원（優秀會員）
+    GUG_NORMAL_USER,       // 일반 길드원（一般會員）
+    GUG_NEW_USER,          // 신입 길드원（新進會員）
+};
+```
+
+| 值 | 常數 | 意義 |
 |---|---|---|
-| 0 | 會員 | `GUILD_MEMBER_GRADE` 系列 |
-| 1 | 副會長 | |
-| 2 | 會長 | |
+| **0** | `GUG_INVALID` | **無效值**（不是「會員」） |
+| **1** | `GUG_MASTER` | 會長 |
+| **2** | `GUG_SYSOP` | 管理者（營運方） |
+| 3 | `GUG_OLD_USER` | 資深會員（元老） |
+| 4 | `GUG_VIP_USER` | 優秀會員 |
+| 5 | `GUG_NORMAL_USER` | 一般會員 |
+| 6 | `GUG_NEW_USER` | 新進會員 |
 
-隊伍（Party）另有 `EPM_*` 系列事件管理：`EPM_PARTY_*` 28 個，
-包含建立/邀請/接受/拒絕/踢除/改變隊長/離開/自動配對。
+**共 7 個值，不是 3 個**，而且**沒有「副會長」**。
+原文的 0/1/2 = 會員/副會長/會長 **三個全錯**：
+把 `GUG_INVALID`(0) 當成會員、把 `GUG_MASTER`(1) 當成副會長。
+
+**使用處**（`LoginServer/Guild.cpp`，實測）：
+* `Guild.cpp:235`、`507`：`if (grade == SEnum::GUG_MASTER)` —— 會長權限判斷
+* `Guild.cpp:568-569`：`if (grade == GUG_MASTER || grade == GUG_SYSOP)` —— 會長**或**營運
+  ⇒ **`GUG_SYSOP` 與 `GUG_MASTER` 是平級的特殊權限**，不是「會員」
+* `Guild.cpp:856`：`GetGuildGradeMemberCount(u_char grade)` —— 按階級計數
+* `Guild.cpp:640`：`switch (grade)` 分派
+
+> ⚠️ 重寫時若照原文做成 3 級（會員/副會長/會長），
+> `GUG_SYSOP`（營運帳號）會被降級成一般會員 ⇒ **權限提升漏洞**；
+> 而 `GUG_INVALID` 會被誤認為合法值。
+
+### 7.2 隊伍（Party）
+
+`EPM_*` 事件共 **98** 個，其中 **`EPM_PARTY_` 前綴開頭 28 個**、
+**名稱含 `PARTY` 字樣 85 個**。
+
+> 📐 口徑（輪次 39 補）：原文「`EPM_PARTY_*` 28 個」用的是**前綴開頭**的算法，**正確**。
+> 但容易誤讀成「所有跟 party 有關的 EPM 事件只有 28 個」——
+> 實際上 85 個事件名稱裡都有 `PARTY`（例如 `EPM_INVITE_PARTY_REQ`、
+> `EPM_CHANGE_PARTY_TYPE_REQ`、`EPM_GET_PARTY_INFO_FOR_MATCH_MAKING_REQ`）。
+> 要估算 party 模組的工作量，**應該用 85，不是 28**。
+
+**28 個 `EPM_PARTY_*`（前綴）清單**：
+`EPM_PARTY_CHANGE_READY_{REQ,ACK,NOT}`、`EPM_PARTY_CHANGE_DUNGEON_{REQ,ACK,NOT}`、
+`EPM_PARTY_GAME_START_{REQ,ACK}`、`EPM_PARTY_GAME_START_OPINION_CHECK_NOT`、
+`EPM_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT`、`EPM_PARTY_GAME_START_FAILED_NOT`、
+`EPM_PARTY_OPEN_DUNGEON_ROOM_NOT`、`EPM_PARTY_CHANGE_HOST_{REQ,ACK,NOT}`、
+`EPM_PARTY_CHANGE_NUM_OF_PER_{REQ,ACK,NOT}`、`EPM_PARTY_CHANGE_GET_ITEM_TYPE_{REQ,ACK,NOT}`、
+`EPM_PARTY_BAN_USER_{REQ,ACK,NOT}`、`EPM_PARTY_FEVER_POINT_NOT`、
+`EPM_PARTY_CHANGE_CHECK_MIN_LEVEL_{REQ,ACK,NOT}`、`EPM_PVP_PARTY_CHANGE_MATCH_INFO_{REQ,ACK,NOT}`
+
+**其他常用的 party 相關事件**（不在 28 之內，但都含 PARTY）：
+`EPM_INVITE_PARTY_*`(5)、`EPM_CREATE_PARTY_BY_INVITE_*`(2)、`EPM_JOIN_PARTY_NOT`、
+`EPM_CLOSE_PARTY_NOT`、`EPM_LEAVE_PARTY_{REQ,ACK,NOT}`、`EPM_UPDATE_PARTY_*`(4)、
+`EPM_CHANGE_PARTY_*`(4)、`EPM_CHECK_FOR_PARTY_GAME_START_*`(2)、
+`EPM_GET_PARTY_INFO_FOR_*`(6)、`EPM_REGROUP_PARTY_*`(3)、自動配對系列等。
+
+**驗證指令**：`python3 tools/expand_eventid.py` 後以
+`EPM_PARTY_` 前綴 / 含 `PARTY` 兩種口徑分別過濾。
 
 ---
 
@@ -2155,15 +2216,86 @@ typedef float    KEGS_REMAINING_PLAY_TIME_NOT;     // 注意：payload 就是裸
 `CommonPacket_Global.h`。
 
 ⚠️ **輪次 24 修正**：本節先前寫「**415 個**宣告、指向 **191 種**型別」。
-實測是 **417 個宣告**、**410 個相異名稱**、**192 種**指向型別。
+輪次 24 改成 **417 / 410 / 192**。**輪次 39 再核，發現這三個數字的口徑都不是本文需要的。**
 
-| 度量 | 值 |
+#### 8.2.0 🔴 輪次 39：把 417 的口徑查清楚了（而且它不是重寫要用的數字）
+
+`tools/audit_typedefs.py` 用四種口徑全量重算：
+
+| 口徑 | 宣告 | 相異名稱 | 指向型別 |
+|---|---|---|---|
+| **全部 typedef**（不判 `#ifdef`） | **427** | 422 | 206 |
+| 其中「訊息別名」（`K`+大寫開頭） | **419** | **414** | — |
+| 其中「基礎設施 typedef」（`uint32`/`string_t`/`dataBuffer_t`…） | 8 | 8 | — |
+| **TWHK 活**（`#ifdef` 求值後） | **325** | 322 | 137 |
+| **TWHK 活 且 是訊息別名** | **323** | **320** | — |
+
+**417 是怎麼來的？** = `419 − 2`，減掉的 2 個是
+`ServerPacket_Global.h:537-538` 那兩個包在 `#ifdef SERV_COUNTRY_TH` 裡的
+`KELG_AS_USER_AUTHENTICATE_{REQ,ACK}`（泰國專屬）。
+⇒ **417 = 「全部訊息別名，扣掉泰國專屬那 2 個」**。這是一個
+**「排除特定國別、但不做完整 profile 求值」**的混合口徑 ——
+既不是全量，也不是 TWHK 實際值。**文件從沒說它是這個意思。**
+
+**410 則是錯的。** 417 個宣告的相異名稱是 **412**，不是 410。
+差的 2 是 `KEGASH_GET_GASHPOINT_ACK` / `KEGASH_DECREASE_GASHPOINT_ACK`
+—— 這兩個名稱在 TWHK 下**真的有兩份活的 `typedef`**：
+
+```cpp
+// ServerPacket_Global.h:2047-2048  在 #ifdef SERV_BILLING_ADD_GASH_POINT 內（TWHK 開）
+typedef KGashResponseData  KEGASH_GET_GASHPOINT_ACK;
+typedef KGashResponseData  KEGASH_DECREASE_GASHPOINT_ACK;
+
+// ServerPacket_Global.h:2360-2361  在 #ifdef SERV_COUNTRY_TWHK 內（TWHK 開）
+typedef KGashResponseData  KEGASH_GET_GASHPOINT_ACK;
+typedef KGashResponseData  KEGASH_DECREASE_GASHPOINT_ACK;
+```
+
+C++ 允許重複 `typedef` 到**同一型別**（不同型別才違法），所以能編譯。
+§8.2.1 的「7 組」若把已註解掉的名字也算進去是對的，
+但**兩份都在活的程式碼裡的只有 4 組**（詳見該節的三種口徑表）。
+
+#### 8.2.0.1 ⚠️ 對重寫真正重要的數字是 **323**，不是 417
+
+| | 全部 | TWHK 實際 |
+|---|---|---|
+| `typedef` 宣告 | 427 | **325** |
+| 訊息別名宣告 | 419 | **323** |
+| 訊息別名相異名稱 | 414 | **320** |
+| **被 `#ifdef` 關掉的** | — | **102 個 typedef** |
+
+**102 個 typedef 在 TWHK 是不編譯的**（29 個在 `ServerPacket_Global.h`、
+17 個在 `ClientPacket_Global.h`、9 個在 `CommonPacket_Global.h`、
+33 個在 `ServerPacket.h`、13 個在 `ClientPacket.h`、1 個在 `CommonPacket.h`）。
+
+⇒ **重寫時要搬的「隱形結構」是 323 個訊息別名，不是 417。**
+用 417 會多搬 **94** 個 TWHK 根本不存在的別名
+（精確算式：`417 − 323 = 94`；若從 419 起算是 `419 − 323 = 96`），
+並且會把 `KEGS_LEAVE_WEDDING_HALL_REQ` 這類「同 EventID 不同佈局」的判斷做錯。
+
+**交叉驗算**：`427（全部 typedef）− 325（TWHK 活）= 102` 個不編譯；
+其中訊息別名 `419 − 323 = 96`，剩下 6 個是基礎設施 typedef
+（`uint32`/`uint16`/`uint8`/`dataBuffer_t`/`string_t`/`StringFilterVector` 等
+也在國別 guard 內）。96 + 6 = 102 ✅ 自洽。
+
+#### 8.2.0.2 分佈（TWHK 活口徑，`tools/audit_typedefs.py`）
+
+| 指向的型別 | 數量 |
 |---|---|
-| `typedef` 宣告**行數** | **417** |
-| 相異**名稱** | **410** |
-| 指向的型別種類 | **192** |
+| **`KPacketOK`** | **126**（全部口徑是 141） |
+| `UidType` | 13 |
+| `bool` | 9 |
+| `KGashResponseData` | 7 |
+| `std::wstring` | 6 |
+| `int` | 5 |
+| `KQuestAck` | 4 |
+| `char` | 4 |
+| `KPacketReason` | 3 |
+| `KEGS_ADMIN_HERO_PVP_USER_ADD_REQ` | 3 |
+| 其餘 | 各 1–2 |
 
-兩者差 7 —— 是 7 組同名重複宣告（見 §8.2.1）。
+> 📌 下表保留輪次 24 的**全部口徑**數字供對照，但**工作估算請用上表**
+> （126 個 `KPacketOK` 別名、總計 323 個）。
 
 分佈（依指向型別）：
 
@@ -2181,16 +2313,52 @@ typedef float    KEGS_REMAINING_PLAY_TIME_NOT;     // 注意：payload 就是裸
 | `KPacketReason` | 3 | |
 | 其餘 182 種 | 各 1–3 | 大多是「一個包別名成另一個包」 |
 
-#### 8.2.1 ⚠️ 同名 `typedef` 重複宣告：7 組，其中 1 組指向**不同型別**
+#### 8.2.1 ⚠️ 同名 `typedef` 重複宣告：7 組名單、實際「兩份都活」只有 4 組
 
-417 個宣告只有 410 個相異名稱，差的 7 組如下：
+> 🔴 **輪次 39 勘誤：這節的「7 組」是對的，但我第一版的說明錯了，以下是更正後的版本。**
+>
+> `tools/audit_typedefs.py` 的初始版本報「5 組」，原因是
+> `ServerPacket.h:4947-5211` 那 265 行**塊註解**裡的 3 個 `KEGASH_*` typedef
+> 被正確剝掉了（那 3 個確實是死的，見 §8.2.2）。
+> 換句話說：**「7 組」是「含已註解文字」的數字，「4 組」才是「兩份都在活的程式碼裡」。**
+>
+> | 口徑 | 同名重複 | 說明 |
+> |---|---|---|
+> | 文中提到的名稱（含塊註解） | **7 組** | 舊文件的數字 |
+> | 兩份**都在活的程式碼裡** | **4 組** | 扣掉 3 個塊註解死的 `KEGASH_*` |
+> | **TWHK 下兩份都活**（同一 profile） | **3 組** | 再扣掉 `#ifdef/#else` 二選一的那 2 個 |
+> | 其中兩份**指向不同型別** | **2 組** | 但這 2 個都是二選一 ⇒ 同一 profile 下不衝突 |
+>
+> **精確答案（`tools/audit_typedefs.py --live`）**：
+>
+> | 名稱 | 宣告數 | TWHK 活 | 型別 |
+> |---|---|---|---|
+> | `KEGASH_GET_GASHPOINT_ACK` | 2 | **2** 🔴 | `KGashResponseData`（同型別） |
+> | `KEGASH_DECREASE_GASHPOINT_ACK` | 2 | **2** 🔴 | `KGashResponseData`（同型別） |
+> | `KEGS_LEAVE_SQUARE_ACK` | 2 | **2** 🔴 | `KPacketOK`（同型別） |
+> | `KEGS_LEAVE_WEDDING_HALL_REQ` | 2 | 1 | `#ifdef/#else` 二選一 |
+> | `KItemPositionUpdate` | 2 | 1 | `#ifdef/#else` 二選一 |
+> | `KEGASH_AUTHENTICATION_ACK` | 1 | 1 | 另一份在塊註解內 |
+> | `KEGASH_AUTHORIZATION_ACK` | 1 | 1 | 同上 |
+> | `KEGASH_ACCOUNTING_ACK` | 1 | 1 | 同上 |
+>
+> ⇒ **只有 3 組是「同一 profile 下真的有兩份 typedef」。**
+> 它們都指向**同一型別**，所以 C++ 合法、行為無歧義，
+> 但從 schema 產生器的角度是「同一名稱出現兩次」的噪音。
+> **真正會讓 payload 佈局有兩種可能的，是那 2 個 `#ifdef/#else` 的** ——
+> 而 TWHK 已經幫你選好了（見下方 `KEGS_LEAVE_WEDDING_HALL_REQ` 的說明）。
+
+下表為輪次 24 的原始清單（7 列）。輪次 39 逐筆核對後：
+**前 3 列的「位置 A」整段在 `/* */` 塊註解內**（見 §8.2.2），
+所以它們**不是重複宣告**，而是「舊版殘留 + 新版在別處」。
+真正同時存在兩份的只有 **4 組**；其中 **2 組指向不同型別**（表中標 🔴）。
 
 | 名稱 | 位置 A | 位置 B | 是否合法 |
 |---|---|---|---|
 | `KEGS_LEAVE_SQUARE_ACK` | `ClientPacket.h:526` `KPacketOK` | `ClientPacket.h:2423` `KPacketOK` | ✅ 同型別重複（合法但冗餘） |
-| `KEGASH_AUTHENTICATION_ACK` | `ServerPacket.h:5188` | `ServerPacket_Global.h:2357` | ✅ 同型別 |
-| `KEGASH_AUTHORIZATION_ACK` | `ServerPacket.h:5189` | `ServerPacket_Global.h:2358` | ✅ 同型別 |
-| `KEGASH_ACCOUNTING_ACK` | `ServerPacket.h:5190` | `ServerPacket_Global.h:2359` | ✅ 同型別 |
+| `KEGASH_AUTHENTICATION_ACK` | `ServerPacket.h:5188`（**塊註解內，死**） | `ServerPacket_Global.h:2357`（活） | ⚠️ 不是重複，是「舊版殘留」 |
+| `KEGASH_AUTHORIZATION_ACK` | `ServerPacket.h:5189`（**塊註解內，死**） | `ServerPacket_Global.h:2358`（活） | ⚠️ 同上 |
+| `KEGASH_ACCOUNTING_ACK` | `ServerPacket.h:5190`（**塊註解內，死**） | `ServerPacket_Global.h:2359`（活） | ⚠️ 同上 |
 | `KEGASH_GET_GASHPOINT_ACK` | `ServerPacket_Global.h:2047` | `ServerPacket_Global.h:2360` | ✅ 同型別 |
 | `KEGASH_DECREASE_GASHPOINT_ACK` | `ServerPacket_Global.h:2048` | `ServerPacket_Global.h:2361` | ✅ 同型別 |
 | **`KEGS_LEAVE_WEDDING_HALL_REQ`** | `ClientPacket.h:9990` **`KPacketReason`** | `ClientPacket.h:9992` **`KEGS_LEAVE_ROOM_REQ`** | ⚠️ **`#ifdef` 互斥** |
@@ -2218,6 +2386,40 @@ typedef KEGS_LEAVE_ROOM_REQ KEGS_LEAVE_WEDDING_HALL_REQ;  // 完整的離房封�
 新實作可以用「無 body 的 ACK」單一型別還原，但要保留 EventID 對應。
 ⇒ **正確的訊息型別總數 ≈ 1,947（schema）+ 417（`typedef`）= 2,364 個名稱，
    但本質上只有 1,947 + 192 ≈ 2,139 種不同佈局。（§8.1.5 修正／輪次 27 更正為 417/192）**
+
+#### 8.2.2 🔴 輪次 39 新發現：`EGASH_*` 整套 8 個宣告被 `/* */` 包住埋在 `ServerPacket.h`
+
+`ServerPacket.h:4947` 開了一個塊註解，一直到 `5211` 才閉合 —— **265 行**。
+開頭寫著：`/* 해외용 패킷쪽으로 위치 이동 시킴`（「已移到海外用封包那邊」）。
+
+這 265 行裡有 **5 個 `DECL_PACKET` + 1 個 `DECL_DATA` + 3 個 `typedef`**，全部是死的：
+
+| 種類 | 名稱 |
+|---|---|
+| `DECL_PACKET` | `EGASH_AUTHENTICATION_REQ`、`EGASH_AUTHORIZATION_REQ`、`EGASH_ACCOUNTING_REQ`、`DBE_GASH_USER_LOGIN_REQ`、`DBE_GASH_USER_LOGIN_ACK` |
+| `DECL_DATA` | （1 個 GASH 相關結構） |
+| `typedef` | `KEGASH_AUTHENTICATION_ACK`、`KEGASH_AUTHORIZATION_ACK`、`KEGASH_ACCOUNTING_ACK` |
+
+⇒ 這些在 `ServerPacket_Global.h` 有**活的對應版本**（2357–2359 等），
+所以整段註解是「搬家後沒刪掉的舊址」。
+
+> ⚠️ **為什麼這件事對重寫很重要**：用「數 `DECL_PACKET` 出現次數」當分母的人，
+> 會把這 6 個算進去。本卷 §8.4 的「6 標頭宣告行數」
+> （Client 750 / Common 309 / Server 905 / Client_Global 130 / Common_Global 35 / Server_Global 274）
+> **是「含註解」的口徑**，正是為了與這個現象對齊；
+> 「活」的口徑（667/262/745/49/23/139）才是要搬的數量。
+> 兩者的差（83/47/160/81/12/135）有很大一部分就是這種塊註解死碼。
+
+**驗證指令**：
+```bash
+python3 - <<'EOF'
+import re
+s=open('KncWX2Server/Common/ServerPacket.h',encoding='latin-1').read()
+print('/* 次數',s.count('/*'),'  */ 次數',s.count('*/'))
+print('KEGASH_AUTHENTICATION_ACK 在剝註解後還存在嗎:',
+      'KEGASH_AUTHENTICATION_ACK' in re.sub(r'/\*.*?\*/','',s,flags=re.S))
+EOF
+```
 
 ### 8.3 註解掉的訊息仍在 EventID 中佔位 —— 但機制和你想的不一樣
 
