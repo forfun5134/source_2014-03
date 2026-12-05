@@ -193,7 +193,7 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | 斷言 | 值 | 等級 |
 |---|---|---|
 | KOM 檔數 / 總量 / 各類副檔名數量 | 173 / 3.01 GB / … | **C（外部 repo）** |
-| `KOM_FILE_COUNT` | 150 | **A**（`X2Main.cpp:776`） |
+| `KOM_FILE_COUNT` | 150 | **A**（`X2Lib/X2Main.cpp:783`；輪次 25 更正行號） |
 | `HEADEROFFSET` = 72、magic 長度 52 | — | **B** |
 | KOM 版本判斷（v0.3） | — | **B** |
 | `data042.kom` 1,964 bytes / 11 成員 | — | **B**（單一取樣） |
@@ -289,6 +289,13 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | `REACT_TYPE` 24 / `EXTRA_DAMAGE_TYPE` 115 | ✅ **輪次 24 已修正為 23 / 112**（`06` §3.2） |
 | `typedef` 別名 415 / 191 種 | ✅ **輪次 24 已修正為 417 宣告 / 410 名 / 192 種**（`03` §8.2） |
 | `GSSimLayer` 15 呼叫 / 12 生效 | ✅ **輪次 24 已修正為 16 / 9**（`07` §1.2；含 #2、#14 兩個誤判） |
+| `02` §6.2 `SpiType` 寫成 `unsigned int`（4 B） | ✅ **輪次 25 已修正為 `unsigned short`（2 B）** ⇒ 最小封包 60→**58 B**、`IsValidSize` 下限 27→**25 B**、記錄前置 16→**14 B** |
+| `02` `SerializeTag` 寫 25 個 | ✅ **輪次 25 已修正為 27 個**（`SerDefs.h:12-54`，`eTAG_LAST` 不計） |
+| `02` `KEvent` 位元表格偏移 | ✅ **輪次 25 已修正**（`m_usEventID` @ `24+8N`；`payloadLen`/`m_bCompress` 屬 `KSerBuffer` 內層且後者條件存在） |
+| `02` 未提 `MaxExtraPadBlocks = 1` 對最小封包的影響 | ✅ **輪次 25 已補**（現況 `nRand = 0` ⇒ 58 B；若啟用隨機填充 ⇒ 66 B） |
+| `04` `.lua` 總數 308、`config` 90、其他 190 | ✅ **輪次 25 已修正為 701 / 137 / 195**，並以 `tools/audit_asset_counts.py` 建立互斥分割 |
+| `04` 18 處「實測」掛在不存在的 `data042.kom` 上 | ⚠️ **輪次 25 已標註為 B 級**（樣本不在本 repo，不可重現） |
+| `04` / `11` `KOM_FILE_COUNT` 引用 `X2Main.cpp:776` | ✅ **輪次 25 已修正為 `X2Lib/X2Main.cpp:783`** |
 
 ---
 

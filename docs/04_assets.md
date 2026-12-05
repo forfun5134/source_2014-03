@@ -22,7 +22,14 @@ Bun 端實作 `KomArchive`（v0.3 讀取器）與各格式解析器，按需解�
 > 本卷標「實測」者僅指**格式結構**（可由 `data042.kom` 的 1,964 bytes 樣本驗證），
 > **不指數量與總量**。
 >
-> 本 repo 內可驗證的只有：`X2Main.cpp:776` 的 `KOM_FILE_COUNT = 150`（原始碼常數）、
+> 🔴 **輪次 25 追加：本卷共 18 處寫「實測」，但樣本 `data042.kom` 在本 repo 不存在**
+> （`find . -name "data042.kom"` = 空）。這些「實測」全部是**在另一個 repo 執行過、結果抄回本卷**，
+> 無法在本 repo 重現。⇒ 讀者應把它們當 **B 級（單次觀測、不可重現）**，
+> 而非 A 級（可用工具重跑）。凡是「格式結構」仍可由 §2 的程式碼與本節的常數獨立佐證，
+> 但「11 個成員全部可 inflate」「Adler-32 全部吻合」「全部為 `Algorithm 0`」這類**統計性斷言不可重跑**。
+> （本卷未附取樣腳本；若要恢復 A 級，需把 `data042.kom` 入庫或提供可重現的取樣工具。）
+>
+> 本 repo 內可驗證的只有：`X2Lib/X2Main.cpp:783` 的 `KOM_FILE_COUNT = 150`（原始碼常數；輪次 25 更正行號 776→783 並補路徑）、
 > `KGCMassFileManager` / `FileCrypt` / `kom.cpp` 的版本判斷與 header 佈局（§2）。
 
 | 類型 | 數量 | 說明 |
@@ -45,7 +52,7 @@ Bun 端實作 `KomArchive`（v0.3 讀取器）與各格式解析器，按需解�
 **分卷策略實測**：`data042.kom` 僅 1,964 bytes，內含 11 個 `Cartoon*.bmp` + `UIEdge.tga`。
 ⇒ `dataNNN.kom` 是**內容分桶**（同一類資產放同一個 KOM），不是大小均分。
 
-**客戶端載入清單**（`X2Lib/X2Main.cpp:776`）：
+**客戶端載入清單**（`X2Lib/X2Main.cpp:783`）：
 
 ```cpp
 const int KOM_FILE_COUNT = 150;
@@ -761,16 +768,34 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 
 | 量測方式 | 數量 | 說明 |
 |---|---|---|
-| `L"...lua"` 寬字串字面值（`X2Lib/*.cpp`） | **913** | ★ 本規格採用這個數字 |
+| `L"...lua"` 寬字串字面值（`X2Lib/**/*.cpp` 遞迴） | **913** | ★ 本規格採用這個數字（出現 1,308 次，去重 913） |
 | 同上，不分大小寫去重 | 913 | 沒有僅大小寫不同的重複檔名 |
+| 若把 `X2Lib/**/*.h` 一併納入 | *914* | 只多 1 個（`DLG_DungeonMap_UI.lua`）—— 口徑必須寫明「僅 `.cpp`」才有 913 |
 | 一般 `"..."`（窄字串）字面值（含 `.h`） | 919 | 多出的 6 個是 `Config_*` 分支／測試檔，以 `char*` 傳入 |
-| **repo 內實際存在的** `.lua`（排除 `luajitLib/`） | **308** | 只有伺服器腳本與工具腳本，**不含** 913 個客戶端腳本 |
+| **repo 內實際存在的** `.lua`（排除 `luajitLib/`） | **701** | 只有伺服器腳本與工具腳本，**不含** 913 個客戶端腳本。⚠️ 輪次 25 更正：原寫 **308** 是錯的（`tools/audit_asset_counts.py` 實測），且 308 與本段下方的分項相加（465+35+90=590）自相矛盾 |
 
 ⇒ **`719`（repo 內 `.lua` 總數，含 `luajitLib/` 的 18 個）** 與 **`913`（客戶端會載入的腳本）**
 是兩個完全不同的集合，**前者不是後者的子集**：
-* repo 內的 308 個絕大多數是 `KncWX2Server/ServerResource/` 的**伺服器**腳本
+* repo 內的 **701** 個絕大多數是 `KncWX2Server/ServerResource/` 的**伺服器**腳本
   （頂層 **75** + `CN` 74 / `EU` 79 / `JP` 86 / `TW` 77 / `US` 74 = **465** 個，語系目錄是同一組檔案的翻譯副本）
-  與 `GameServer/RobotPattern/` 的機器人行為腳本（**35** 個）、各伺服器 `config/<REGION>/` 共 **90** 個設定。
+  與 `GameServer/RobotPattern/` 的機器人行為腳本（**35** 個）、`config/` 目錄下共 **137** 個設定
+  （GameServer 28 / LoginServer 27 / GlobalServer 27 / ChannelServer 27 / CenterServer 28；
+  輪次 25 更正：原寫 **90**）。
+
+  ⇒ **四個分項互斥且完整**（`tools/audit_asset_counts.py` 的 partition 斷言）：
+
+  | 分類 | 數量 |
+  |---|---|
+  | `ServerResource/`（含語系副本） | 465 |
+  | `*/config/` 目錄 | 137 |
+  | `config_*.lua` 扁平檔（`KncWX2Server/*/` 直下） | 40 |
+  | `GameServer/RobotPattern/` | 35 |
+  | 工具／其他 | 24 |
+  | `luajitLib/` | 18 |
+  | **合計** | **719** |
+
+  ⚠️ 輪次 25 補記：原分項只列 465+35+90，**漏掉**「`config_*.lua` 扁平檔 40 個」與
+  「工具／其他 24 個」兩類 —— 這兩類正是 590 與 701 的差額來源。
 * 913 個客戶端腳本**一個都沒進 repo** —— 它們只存在於 `.kom`。
 * 兩者僅 **5 個檔名重疊**：`Config.lua`、`DLG_Login_Back.lua`、`DLG_Login_Front.lua`、
   `DLG_Map_Village.lua`、`UI_Control_Sound.lua`（同名的不同內容，客戶端版本才是遊戲用的）。
@@ -782,9 +807,13 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 | `DLG_*` | **681** | UI 對話框定義，佔 74.6% |
 | `Config*` | **37** | `Config_TW_SERVICE.lua`、`Config_HK_SERVICE.lua`、各語系 `_Internal` / `_Test` 變體 |
 | 角色技能表 | **5** | `ELSWORD_SWORDMAN`、`RAVEN_FIGHTER`、`EVE_NASOD`、`CHUNG_IRON_CANNON`、`ARA_MARTIAL_ARTIST` —— ⚠️ **AISHA 與 RENA 沒有專屬檔案**，她們的技能表併在 `SkillData.lua` / `NewSkillTemplet.lua` 內 |
-| 其他資料／系統腳本 | **190** | 道具、技能、任務、世界、商店、字串等 |
+| 其他資料／系統腳本 | **195** | 道具、技能、任務、世界、商店、字串等（**已含**下一列的 5 個技能表）。⚠️ 輪次 25 更正：原寫 **190**，但 `681 + 37 + 190 = 908 ≠ 913`；實測為 195（`681 + 37 + 195 = 913`）|
 
-**主要分類：
+> ⚠️ **加總注意**：上表 `681 + 37 + 195 = 913` 已封閉；「角色技能表 5」是 195 的**子集**，
+> 不可再加一次（否則得 918）。輪次 25 已以 `X2Lib/**/*.cpp` 實測：
+> 913 個去重檔名、`DLG_*` 681、`Config*` 37、其餘 195，五個 `*_SWORDMAN/*_FIGHTER/*_NASOD/*_CANNON/*_ARTIST`.lua 全數落在 195 內。
+
+**主要分類**：
 
 | 類別 | 範例 |
 |---|---|

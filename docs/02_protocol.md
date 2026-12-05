@@ -15,7 +15,7 @@
 | 檔案 | 內容 |
 |---|---|
 | `KNCSDK/Include/Serializer/BaseTypes.h` | `UCHAR/USHORT/DWORD/UINT/INT64/UINT64` 定義 |
-| `KNCSDK/Include/Serializer/SerDefs.h` | `SerializeTag` 列舉（25 個 tag）與 `SERIALIZE_*` 巨集 |
+| `KNCSDK/Include/Serializer/SerDefs.h` | `SerializeTag` 列舉（**27 個 tag** + `eTAG_LAST` 哨兵）與 `SERIALIZE_*` 巨集 |
 | `KNCSDK/Include/Serializer/SerializeMacro.h` | `DECL_DATA` / `DECL_PACKET` / `PUT` / `GET` / `PUTARRAY` |
 | `KNCSDK/Include/Serializer/Serializer.{h,cpp}` | 序列化核心 |
 | `KNCSDK/Include/Serializer/SerBuffer.{h,cpp}` | 位元組緩衝 + zlib 壓縮 |
@@ -135,12 +135,37 @@ KPerformerInfo := DWORD(performerID, 大端) + std::set<UidType>
 | 8+8N | 8 | `m_anTrace[0]` |
 | 16+8N | 8 | `m_anTrace[1]` |
 | 24+8N | 2 | `m_usEventID` |
-| 26+8N | 4 | `payloadLen`（大端） |
-| 30+8N | 1 | `payloadCompressed` |
-| 31+8N | L | payload（序列化後的封包結構） |
+| 26+8N | 4 | `payloadLen`（大端）— **`KSerBuffer` 的內層欄位** |
+| 30+8N | 1 | `m_bCompress` — **條件性：只在 `payloadLen > 0` 時才寫** |
+| 31+8N | L | payload（序列化後的封包結構；`payloadLen == 0` 時不存在） |
 
 `SERV_KEVENT_FROM` 啟用時（TWHK 服務版預設啟用），`m_usFromType` **不參與序列化**（不在 `Put` 清單中），
 它是進程內標記（`EFT_SERVER` / `EFT_CLIENT`），僅用於防止客戶端偽造來源。
+
+⚠️ **輪次 25 修正表格的兩處**：
+
+1. **`KEvent` 的 `Put` 只有 5 個欄位**（`Event.cpp:113-120`）：
+   `m_kDestPerformer`、`m_anTrace[0]`、`m_anTrace[1]`、`m_usEventID`、`m_kbuff`。
+   **`payloadLen` 與 `m_bCompress` 不是 `KEvent` 的成員**，它們是 `KSerBuffer` 序列化時寫出的
+   （`SerBuffer.cpp:55-60`）：
+
+   ```cpp
+   SERIALIZE_DEFINE_PUT(KSerBuffer, obj, serializer)
+   {
+     DWORD len = obj.GetLength();
+     return serializer.Put(len) &&
+           ((len == 0) || ( serializer.Put( obj.m_bCompress ) && serializer.PutRaw(obj.GetData(), len) ));
+   }
+   ```
+
+   先前的表格把它們畫成 `KEvent` 的欄位，**語意上會讓重寫者以為每個 `KEvent` 都有那 1 byte**。
+   實際上 **`len == 0` 時不寫 `m_bCompress`**。
+
+2. **`payload` 起點取決於 `len`**：`len == 0` 時不寫 `m_bCompress`
+   ⇒「空 payload」的 `KEvent` 到 `30+8N` 為止，`payload` 那兩列不存在。
+
+⇒ **結論：總長度 30 bytes（`N=0`、`len=0`）的推導仍然正確**，
+   但「每個 `KEvent` 都有 payloadLen + payloadCompressed 兩欄」是錯的。
 
 補充精確事實：
 
@@ -150,8 +175,19 @@ KPerformerInfo := DWORD(performerID, 大端) + std::set<UidType>
   —— 序列化順序就是排序結果，重寫時若用雜湊集合會產生不同的位元組流（ICV 不受影響，
   但封包比對測試會失敗）。
 * `m_anTrace[]` 是 **`INT64`**，兩個，固定存在（即使不用也是 0）。
-* `KEvent` 的 `m_kbuff` 即使沒有 payload 也會寫 `DWORD 0`（4 bytes），
+* `KEvent` 的 `m_kbuff` 即使沒有 payload，`payloadLen` 仍寫 `DWORD 0`（4 bytes），
   所以**最小 `KEvent` = 4 + 4 + 16 + 2 + 4 = 30 bytes**（`N = 0`，無 UID、無 payload）。
+  逐項對應（依 §5 的序列化順序，輪次 25 補標）：
+
+  | 項 | 大小 | 欄位 |
+  |---|---|---|
+  | 4 | `m_dwPerformerID` | 大端 |
+  | 4 | `uidCount` | 大端，值 0 |
+  | 0 | UID 陣列 | `8 × N`，`N = 0` |
+  | 16 | `m_anTrace[0]` + `m_anTrace[1]` | 各 8 bytes（INT64） |
+  | 2 | `m_usEventID` | 大端 |
+  | 4 | `payloadLen` | `KSerBuffer` 內層，值 0 ⇒ **不寫** `m_bCompress` |
+  | **30** | **合計** | 無 payload 時到此為止 |
 
 **最小線路封包長度推導**（可直接當測試斷言）：
 
@@ -159,13 +195,50 @@ KPerformerInfo := DWORD(performerID, 大端) + std::set<UidType>
 payloadLen = 30                                   // 最小 KEvent
 padBytes   = 8 - ((30 + 1) % 8) = 8 - 7 = 1       // 範圍 1..8
 P          = 30 + 1 + 1 = 32                      // 必為 8 的倍數
-recordLen  = 4 + 4 + 8 + 32 + 10 = 58
-wireLen    = 2 + 58 = 60                          // 前綴的值（59）含自己 2 bytes，故實際在位元流上佔 60
+recordLen  = 2 + 4 + 8 + 32 + 10 = 56             // SPI(2) + Seq(4) + IV(8) + 密文(32) + ICV(10)
+wireLen    = 2 + 56 = 58                          // 前綴的值（57）含自己 2 bytes，故實際在位元流上佔 58
 ```
 
-⇒ **合法的最小 TCP 封包在位元流上佔 60 bytes**（長度前綴的值為 **59**）；
-小於 59 的封包必定不是合法 `KEvent`
-（但仍會通過 `IsValidSize` 的 27 bytes 下限，靠 ICV 失敗被擋下）。
+⇒ **合法的最小 TCP 封包在位元流上佔 58 bytes**（長度前綴的值為 **57**）；
+小於 57 的封包必定不是合法 `KEvent`
+（但仍會通過 `IsValidSize` 的 **25** bytes 下限，靠 ICV 失敗被擋下）。
+
+⚠️ **輪次 25 的重大修正**：本節先前寫「60 bytes / 前綴 59 / 下限 27」，
+**根因是把 `SpiType` 當成 4 bytes**。實際：
+
+| 型別 | 定義 | 大小 |
+|---|---|---|
+| `SpiType` | `KNCSDK/Include/KncSecurity/SecureTypedef.h:6` `typedef unsigned short SpiType;` | **2** |
+| `SeqType` | `SecurityAssociation.h:16` `typedef unsigned int SeqType;` | 4 |
+
+`SecureBuffer.h:70` 的 `m_nSPIndex` 就是 `SpiType` ⇒ `Append(m_nSPIndex)` 只寫 **2 bytes**。
+
+`IsValidSize()`（`SecureBuffer.cpp:462-472`）的下限也因此是
+`SPI(2) + Seq(4) + IV(8) + padSize(1) + ICV(10)` = **25 bytes**，不是 27。
+
+⇒ 這個錯誤會讓「位元組級測試斷言」全部偏 2 bytes，是**最典型的一類離線推導誤差**。
+
+⚠️ **輪次 25 補上一個隱含前提**：上面的 **58** bytes 成立，只因為
+`SecureBuffer.cpp:400` 把隨機填充硬編碼成 0：
+
+```cpp
+unsigned char nRand = 0; // GetRandomGenerator().GenerateByte();   ← 被停用
+unsigned long nRandBlocks = 0;
+nRandBlocks = nRand % (GetSA().GetMaxExtraPadBlocks() + 1);
+nPadBytes += nBlockBytes * nRandBlocks;
+```
+
+而 `SecurityAssociation.h:63` 的 `GetMaxExtraPadBlocks()` **回傳 1**（不是 0）。
+⇒ **機制還在，只是被 `nRand = 0` 關掉**。若重寫時把隨機填充恢復，
+   最小封包會變成 **66 bytes**（多 1 個 8-byte block，即 +8）：
+
+| `nRandBlocks` | `padBytes` | 密文長 | `recordLen`（SPI2+Seq4+IV8+密文+ICV10） | 位元流總長（+2 前綴） |
+|---|---|---|---|---|
+| **0（現況）** | 1 | 32 | 56 | **58** |
+| 1（若啟用） | 9 | 40 | 64 | **66** |
+
+⇒ 重寫時若要「完全等價」，**必須保留 `nRand = 0`**，否則封包長度分佈會不同
+（不影響正確性，但會讓「位元組級比對測試」全部失敗）。
 
 ### 6. 加密記錄：`KSecureBuffer`
 
@@ -173,7 +246,7 @@ wireLen    = 2 + 58 = 60                          // 前綴的值（59）含自�
 
 | 項目 | 值 |
 |---|---|
-| `SpiType` | `unsigned int`（4 bytes） |
+| `SpiType` | **`unsigned short`（2 bytes）** — `SecureTypedef.h:6`。⚠️ 輪次 25 更正：原寫 `unsigned int`（4 bytes）是錯的 |
 | `SeqType` | `unsigned int`（4 bytes） |
 | `AUTH_KEY_SIZE` | 8 bytes |
 | `CRYPTO_KEY_SIZE` | 8 bytes |
@@ -190,10 +263,10 @@ wireLen    = 2 + 58 = 60                          // 前綴的值（59）含自�
 
 ```
 offset  size   content
-0       4      SPI        (原生小端 — 直接 Append(m_nSPIndex))
-4       4      Seq        (原生小端)
-8       8      IV         (每 byte 為 'A'..'h' 隨機：'A' + rand()%40)
-16      P      DES-CBC 密文
+0       2      SPI        (原生小端 — Append(m_nSPIndex)，型別 SpiType = unsigned short)
+2       4      Seq        (原生小端，SeqType = unsigned int)
+6       8      IV         (每 byte 為 'A'..'h' 隨機：'A' + rand()%40)
+14      P      DES-CBC 密文
 P = payloadLen + padBytes + 1
 ```
 
@@ -223,12 +296,12 @@ ICV = HMAC-MD5(authKey, bytes[0 .. 16+P))[0..10)
 
 即 ICV 涵蓋 **SPI + Seq + IV + 密文**（不含 ICV 本身）。
 
-完整記錄長度 = `16 + P + 10`。
+完整記錄長度 = `14 + P + 10`。（`2(SPI) + 4(Seq) + 8(IV)` = 14；輪次 25 更正，原寫 16）
 
 #### 6.3 接收驗證順序（`IsAuthentic_notRWM`）
 
 1. `IsValidSPIndex`（`SecureBuffer.cpp:476-488`）：
-   ⚠️ **實作與名稱不符** —— 它**會讀出** offset 0 的 4 bytes 到 `nSPIndex`，
+   ⚠️ **實作與名稱不符** —— 它**會讀出** offset 0 的 2 bytes（`SpiType`）到 `nSPIndex`，
    但**回傳值檢查的是 `m_nSPIndex`（建構時傳入的本端 SPI），不是封包裡的 SPI**：
 
    ```cpp
@@ -241,8 +314,9 @@ ICV = HMAC-MD5(authKey, bytes[0 .. 16+P))[0..10)
    ⇒ **接收端必須用「自己預期的 SPI」建立 `KSecureBuffer`**；封包內的 SPI 欄位
    在驗證路徑上**只被讀出、不被信任**（但仍參與 ICV 計算，所以不能亂填）。
 2. `IsValidSize`（`SecureBuffer.cpp:464-474`）：長度至少
-   `4(SPI) + 4(Seq) + 8(IV) + 1(padLen) + 10(ICV)` = **27 bytes**
-   —— 注意**含那 1 byte 的 padLen**，所以是 27 不是 26。
+   `2(SPI) + 4(Seq) + 8(IV) + 1(padLen) + 10(ICV)` = **25 bytes**
+   —— 注意**含那 1 byte 的 padLen**，所以是 25 不是 24。
+   ⚠️ 輪次 25 更正：原寫「4(SPI) … = 27 bytes」是把 `SpiType` 誤當 4 bytes。
    這只是寬鬆的快速檢查（註解直言「Assume no padding for quick check」）；
    真正的長度一致性由 `GetPayload_notRWM` 的切片範圍檢查負責。
 3. （非 SPI 0 且 `bCheckSequenceNum`）`IsValidSequenceNum_notRWM`
