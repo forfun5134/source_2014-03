@@ -134,8 +134,43 @@ offset += CompressedSize;
 ⇒ 成員的資料偏移 = `72 + headerSize + Σ(前面所有成員的 CompressedSize)`。
 **XML 中的順序即資料區的順序**，不可重排。
 
-> ⚠️ **XML 解析器必須保留文件順序**。很多 JSON/XML 函式庫會把屬性收到 map 裡，這沒問題
+ > ⚠️ **XML 解析器必須保留文件順序**。很多 JSON/XML 函式庫會把屬性收到 map 裡，這沒問題
 > （因為偏移只依賴「元素的兄弟順序」），但不能對 `<File>` 元素做排序。
+>
+> ✅ **輪次 52 逐字驗證 `X2Patcher/kom.cpp:376-455`（真正的 v0.3 寫入器）**：
+> 上表的每一個欄位都對，而且**多出一個文件沒說的關鍵事實**：
+>
+> ```cpp
+> char magicword [52] = "KOG GC TEAM MASSFILE V.0.3.";   // :381 ★ 長度 52，不是 28
+> ...
+> std::map<std::string,KSubfile>::iterator i = subfiles.begin();   // :385 寫 XML
+> while(i!=subfiles.end()) { /* <File Name="..." .../> */ i++; }
+> ...
+> file.write(magicword,52);          // :419
+> file.write((char*)&size,4);        // :420  fileCount
+> file.write((char*)&compress,4);    // :421  恆為 1
+> file.write((char*)&filetime,4);    // :422
+> file.write((char*)&adler32,4);     // :423
+> file.write((char*)&len,4);         // :424  headerSize
+> file << stream.str();              // :426
+> ...
+> i = subfiles.begin();              // :437 ★ 資料區「重新」從 begin() 開始寫
+> while(i!=subfiles.end()) { i->second.WriteCompressed(file); i++; }
+> ```
+>
+> 🔑 **成員順序不是「插入順序」，而是「`std::map` 的 key 排序」＝ 檔名遞增排序。**
+> XML 段與資料段都用 `subfiles.begin()` 走訪，所以**兩者必然一致** ——
+> 但這也意味著：**重建 KOM 時若用「插入順序」寫資料區，產生的檔仍然自洽
+> （因為 XML 也按同一順序寫），可是與原版 KOM 的位元組佈局不同。**
+>
+> ⇒ 對「**讀取**」而言只要保留 XML 順序即可；對「**必須與原版比對**」而言
+> 還要重現 `std::map` 的字典序。**兩者不是同一件事。**
+>
+> ⚠️ **另一個容易誤讀的地方**：`KTDXLIB/KGCMassFileManager.h:243-249` 也有一個
+> `MASSFILE_HEADER`，但它是 **`char strVersionInfo[50]` + `UINT` + `bool`**、
+> **沒有 `#pragma pack`**（自然對齊 = 60 bytes），而且配的是**二進位成員表**
+> —— 那是 **v0.1／v0.2 的格式**，不是本節的 v0.3。
+> **看到 `MASSFILE_HEADER` 就當成 v0.3 會算錯 12 bytes。**
 
 ### 2.3 解壓
 
@@ -197,6 +232,27 @@ if (AdlerCheckSum::adler32(stream, 0, compressedsize) != adler32) return false;
 `data042.kom` 的實測結果：對 11 個成員的壓縮資料算 Adler-32，與 XML 的 `Checksum` **全部吻合**。
 
 **用途**：Bun 端 `KomRegistry` 可用 `Checksum` 作為 **ETag**，直接支援 HTTP 快取與增量更新。
+
+> ✅ **輪次 52 逐字驗證 `X2Patcher/kom.cpp`**：
+>
+> ```cpp
+> bool KSubfile::Verify()
+> {
+>     std::stringstream stream;
+>     if(WriteCompressed(stream)==false) return false;
+>     if(AdlerCheckSum::adler32(stream,0,compressedsize)!=adler32) return false;
+>     return true;
+> }
+> unsigned int KSubfile::GetAdler32()
+> {
+>     if(iscalcadler == false) { std::stringstream stream; WriteCompressed(stream);
+>         adler32 = AdlerCheckSum::adler32(stream,0,compressedsize); iscalcadler = true; }
+>     return adler32;
+> }
+> ```
+>
+> ⇒ **與本節一字不差**，且 `iscalcadler` 快取邏輯也對。
+> 這是本規格**唯一能完全在 repo 內重跑**的部分（不需要 `data042.kom`）。
 
 ### 2.5 前綴檔頭的 Adler-32
 
@@ -343,6 +399,11 @@ else
 #define KOGSKINNEDMESH_FORMAT_VERSION  0x0200
 #define MATRIX_PALETTE_SIZE_DEFAULT    20
 ```
+
+> ✅ **輪次 52 驗證**：上面三個常數完全吻合 ——
+> `:24` 是 `KOGSKINNEDMESH_FORMAT_MAGIC`、`:25` 是 `..._VERSION 0x0200`、
+> `:22` 是 `MATRIX_PALETTE_SIZE_DEFAULT 20`（`KTDXLIB/KTDXDeviceXSkinMesh.h`）。
+> `#pragma pack( push, 1 )` 在 `.cpp` 的 `:23`、`pop` 在 `:83` ✅。
 
 `KTDXDeviceXSkinMesh.cpp`（`#pragma pack(push,1)`）：
 
@@ -728,6 +789,27 @@ function decodeEss(bytes: Uint8Array): string[] {
 ⇒ **重寫時 `m/M/o/O/n/N` 必須輸出空字串**，不可「照語意」實作成日期／序數 ——
 否則輸出與原版不同。詳見 `05_gamedata.md` §8.4。
 
+> ✅ **輪次 52 在 repo 內完整重跑（本節全部數字都是 A 級）**：
+> 對 `X2Viewer/General.ess`（300,904 B）實測：
+>
+> | 項目 | 文件值 | 實測 |
+> |---|---|---|
+> | BOM | `FF FE`（UTF-16LE） | `fffe` ✅ |
+> | 條數 | 4,774 | 4,774（`split('\n')` 得 4,775 段，尾端空段不計）✅ |
+> | index 連續 `0..4773` | 是 | `ids == range(4774)` → `True` ✅ |
+> | `@1` 出現 | 362 | 362 ✅ |
+> | `@2` 出現 | 111 | 111 ✅ |
+> | 含 `\n`（跳脫）的行 | 875 | 875 ✅ |
+> | `ID 27` 是**唯一**合法空字串 | 是 | `repr(txt[27]) == '27\t\x1d'` ✅ |
+>
+> 解碼驗證：XOR `0x10` 後前兩行是 `0\t엘소드`、`1\tElsword`，
+> `ID 26` 是 `26\t동일한 이름의 아이템이 있습니다.\\n정말 받아오시겠습니까?`
+> —— **與本節範例完全吻合**。
+>
+> ✅ **`CKTDXStringTable` 的 15 個 `case`**：`grep -c "case '"` = **15** ✅，
+> 且 `KTDXLIB/KTDXStringTable.cpp:26` 正是 `GetReplacedString` 的定義行 ✅。
+> ✅ **`StringTable` sheet 2,614 列**（`openpyxl` `max_row`）✅。
+
 **`General.ess` / `Script.ess`**：在 `CKTDXApp` 建構時載入。
 `General.ess` 在資產庫中（`data/` 下）；`Script.ess` 與其同格式，從 KOM 載入。
 
@@ -786,6 +868,27 @@ for (i = 0; iKeyIndex < 5; iKeyIndex++ each 4 bytes) {
 3. 再逐位元組 XOR（`CRC.CalculateAndDecrypt`）。
 
 ⇒ 金鑰與**檔名、檔案大小**綁定，複製到別的檔名就解不開。
+
+> ✅ **輪次 52 逐字驗證（`KTDXLIB/KTDXCommonFunc.h`）**：
+>
+> | 常數 | 文件值 | 實測行號／值 |
+> |---|---|---|
+> | `XOR_KEY14` | `0xcf4235de` | `:21` ✅ |
+> | `XOR_KEY22` | `0xde34bd78` | `:29` ✅ |
+> | `XOR_KEY30` | `0xcc3d4ffb` | `:37` ✅ |
+> | `XOR_KEY40` | `0x52b34a75` | `:47` ✅ |
+> | `XOR_KEY42` | `0x593cdeaf` | `:49` ✅ |
+> | `XOR_KEY49` | `0x38d2dfa4` | `:56` ✅ |
+> | `aDecryptionKey[5]` 順序 | `{30,42,14,22,40}` | `:808` ✅ |
+> | XOR 運算 | `iBufTemp ^ (aDecryptionKey[i] ^ XOR_KEY49)` | `:835` ✅ |
+>
+> ⚠️ **同一組 key 出現兩次，順序相同但宣告不同**：
+> `s_aiXorKeys[5]`（`:751`，CRC 版用）與 `aDecryptionKey[5]`（`:808`，XOR 版用）
+> —— 兩者都是 `{30,42,14,22,40}`，**不是不同的 key 集**。
+> 重寫時**只需一組常數**。
+>
+> 📌 另記：`:756` 的 `((int*)&abyXORKey1[0])[i] ^= XOR_KEY49;` 證實文件所說
+> 「CRC 版會先把 key 陣列與 `XOR_KEY49` XOR」。
 
 **判定順序**（`CKTDXApp::LoadAndDoMemory_ErrorCode`）：
 1. 從 KOM 取出成員資料。

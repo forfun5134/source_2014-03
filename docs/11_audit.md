@@ -1631,7 +1631,7 @@ SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 89 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 90 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1724,6 +1724,7 @@ SimLayer:AddPath( "C:\\ELS_Server\\ClientScript" )   -- client script
 | 87 | `00` §7 | 「100 個 `RegScriptName` 註冊；64 在 `ServerResource/`、36 從 KOM 載入」 | **151** 個引用；**81** 在 `ServerResource/`、**70** 由 `ClientScript` 目錄提供 | regex + `AddPath` grep | 數字過時 + 機制描述錯 |
 | 88 | `00` §7 | 「`KAutoPath` 從客戶端的 `dat/Script`（**KOM 內**）載入」 | `KAutoPath.cpp` **無任何 KOM 解包**，只把磁碟目錄加入搜尋清單 | 讀 `KAutoPath.cpp:5-60` | 機制誤述 |
 | 89 | `05` §14.0(b)（輪次 49 我自己寫的） | 「70 個 Lua **失蹤**、重寫最大阻塞」 | 實際由 `SimLayer:AddPath("...\ClientScript")` 提供，**設計常態** | `config_gs_TW_SERVICE.lua:96-97` | **我自己的誤判，已推翻並改寫** |
+| 90 | `04` §2.1（輪次 52 我自己的誤判） | 曾用 `MASSFILE_HEADER`（`char[50]`）斷言「header 是 60 不是 72」 | 真 v0.3 在 `X2Patcher/kom.cpp:381` 用 `char magicword[52]`；`[50]` 那個是 **v0.1/0.2** | `kom.cpp:381,419-424` | 同名結構跨版本，**文件本來就對** |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
