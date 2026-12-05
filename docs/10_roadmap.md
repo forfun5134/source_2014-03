@@ -850,6 +850,13 @@ test('data042.kom header', async () => {
 | `#ifdef` 死分支的呼叫點 | **931 點 / 569 名**（`SERV_ALL_RENEWAL_SP` 僅 IN 版開） | `08_database.md` §3.9.3 |
 | `%s` 字串參數（非繫結） | **507**；**400（79%）無消毒** | `08_database.md` §3.9.4 |
 | `RemoveInvalidMark` 副作用 | 把**一般空格與全形空格**都換成 `*` | `08_database.md` §3.9.5 |
+| SP 呼叫巨集 | `DO_QUERY` 1,793 / `NO_ARG` 106 / `NO_PROFILE` 90 | `08_database.md` §3.10.2 |
+| SP 參數個數可反推率 | **98.9%**（695/703 活記錄） | `08_database.md` §3.10.1 |
+| 同 SP 多簽名 | **4 / 483**，其中僅 1 個是真的 arity 不同 | `08_database.md` §3.10.3 |
+| 活 SP 有可觀測輸出欄位 | **226 / 483（46.8%）** | `08_database.md` §3.10.5 |
+| 🔴 bug：`P_GSkill_New_UPD` 漏逗號 | `%d, %d, %d, %d %d` 於 2 處活站點 → SQL 語法錯誤、靜默失效 | `08_database.md` §3.10.4 |
+| 🔴 bug：`EBP_BuyCashItemTake_SET` arity | 同 SP 被 4 參數與 5 參數兩種呼叫，TWHK 兩條都活 | `08_database.md` §3.10.4 |
+| `UidType` = `__int64` vs `%d` | `%I64d` 用 0 次；`%d` 7,567 次 → 64-bit UID 可能被截斷 | `08_database.md` §3.10.6 |
 | SQL Server 表 | **291**（DB1 220 + DB2 71） | `08_database.md` |
 | SP | 395（DB1）+ 132（DB2） | `08_database.md` |
 | SQL 函式 | 21 | `08_database.md` |

@@ -512,6 +512,183 @@ EXEC sp_helptext 'dbo.P_GGuild_BBS_INS';
 （`od` 前 4 bytes = `TAPE`），**不是可解析的 SQL**，不能當 schema 來源（見 §6）。
 ⇒ 最低限度：以**呼叫端的格式字串**反推每支 `P_*` 的 signature（position-bound，見 §4）。
 
+## 3.10 SP 合約反推（輪次 13 實測）—— 沒有定義檔時唯一的辦法
+
+§3.9.2 已證明 **436 個活 SP 在 repo 內沒有定義**。本節是把它們**從呼叫端反推**成可用合約的結果，
+以及過程中抓到的 3 個**真 bug**。
+
+### 3.10.1 反推的資料來源與可達精度
+
+| 合約要素 | 來源 | 可達精度 |
+|---|---|---|
+| SP 名稱 | `DO_QUERY` 第 1 個字面量 | ✅ 完全 |
+| **參數個數** | 格式字串的 `%` 轉換數 | ✅ **98.9%**（695/703） |
+| **參數順序** | `%` 運算子鏈的順序 | ✅ 完全 |
+| **參數型別** | `%d`（整數）/ `%s`（字串） | ⚠️ 只能分兩類；`__int64` 也是 `%d` |
+| 參數名稱 | 只有手寫 `// @xxx` 註解時才有 | ❌ 多數沒有 |
+| **輸出欄位數** | 後續 `FETCH_DATA(... >> ...)` 的 `>>` 個數 | ✅ 完全 |
+| 輸出欄位型別 | `>>` 的目標變數 C++ 型別 | ✅ 完全 |
+| 輸出欄位名 | 無（SELECT 的欄名在 SP 內） | ❌ |
+| OUTPUT 參數 | 只能靠「回傳第 1 欄常是 `iOK`」推測 | ⚠️ 弱 |
+
+**解析方法**（`/tmp/extract.py` 的邏輯，可重跑）：
+
+1. 逐檔掃 `#ifdef` 堆疊，用 **TWHK profile** 判定每行死活
+2. 抓 `DO_QUERY[A-Z_]*\(\s*L"exec dbo\.(SP)"\s*(,\s*L"(fmt)")?`
+3. 續行收集：**括號未平衡**或**下一行以 `%` 開頭**就併入
+4. 以 `%` 切開後，先剝掉 `//` 註解（註解裡常有 `@iSoket1 smallint` 這種寶貴資訊），
+   再截到第一個頂層逗號
+5. 往後 60 行找 `FETCH_DATA`，抓所有 `>>`
+
+### 3.10.2 三種呼叫巨集（不是只有 `DO_QUERY`）
+
+| 巨集 | 位置 | 用途 | 呼叫點 |
+|---|---|---|---|
+| `DO_QUERY(query, argtype, arg)` | `SubThread.h:86` | 有參數、有 profiler | **1,793** |
+| `DO_QUERY_NO_ARG(query)` | `SubThread.h:105` | **無參數**或已拼好的字串 | **106** |
+| `DO_QUERY_NO_PROFILE(query, argtype, arg)` | `SubThread.h:124` | 有參數、不計 profiler | **90** |
+
+⚠️ **`DO_QUERY_NO_ARG` 有兩種完全不同的用法**：
+- `DO_QUERY_NO_ARG( L"exec dbo.lup_get_event" )` —— 真的沒參數
+- `DO_QUERY_NO_ARG( wstrQuerySP.c_str() )` —— **執行期才拼出來的長字串**，
+  反推器看不到格式字串（例如 `CnGameDBThread.cpp:440-514` 的交易 SP）
+
+另有 **2 處**用 `DO_QUERY( L"exec dbo.XXX" )` **完全不帶第二參數**
+（`GSScriptDBThread.cpp:170,190`，即 `P_ReleaseTick_SEL` / `P_SStringFilter_SEL`）。
+
+### 3.10.3 ✅ 一個反直覺的好消息：參數完全一致
+
+| 檢查 | 結果 |
+|---|---|
+| 有 **2 種以上**格式字串簽名的 SP | **4 / 483** |
+| 其中簽名差異**只是空白** | 2 |
+| 簽名差異**只是最後一個常數**（`0`/`1`） | 1（`P_LServerList_UPD`） |
+| 簽名差異**參數個數不同** | **1**（`gup_insert_item`，有 `#ifdef` 解釋） |
+
+⇒ **在同一個 `#ifdef` profile 內，所有呼叫點的參數順序與個數都一致。**
+⇒ 這是因為 SP 是**位置綁定**的（§4），參數錯位會立刻炸掉，所以歷史上是靠紀律維持的。
+⇒ 對重寫的意義：**反推出的 signature 可信度高**，不需要擔心「同一支 SP 多種用法」。
+
+### 3.10.4 三個真 bug（反推過程發現，先前各卷都沒抓到）
+
+#### bug 1 — `P_GSkill_New_UPD` 格式字串漏逗號（**活路徑**）
+
+```cpp
+// GSGameDBThread.cpp:11658  與  16226
+DO_QUERY( L"exec dbo.P_GSkill_New_UPD", L"%d, %d, %d, %d %d",
+        % kPacket_.m_iUnitUID
+        % kPacket_.m_iSkillID
+        % kPacket_.m_iSkillLevel
+        % kPacket_.m_iCSPoint
+        % kPacket_.m_iActiveSkillPageNumber );
+```
+
+⇒ 實際送到 SQL Server 的是 `exec dbo.P_GSkill_New_UPD 123, 45, 3, 7 9`
+⇒ **`7 9` 解析失敗**（`Incorrect syntax near '9'`）
+⇒ `m_kODBC.Query()` 回 false ⇒ `START_LOG` ⇒ **`goto end_proc`**，技能更新**靜默失效**
+⇒ 同一支 SP 另外 **5 處**寫法正確（`%d, %d, %d, %d, %d`）⇒ 純粹是複製貼上漏字
+⇒ 觸發條件：`SERV_SKILL_PAGE_SYSTEM`（`ServerDefine.h:4314`，**TWHK 開啟**）
+   且 `SERV_ALL_RENEWAL_SP` 關閉（**TWHK 正是如此**）⇒ **2 個站點在 TWHK 全部活著**
+
+#### bug 2 — `EBP_BuyCashItemTake_SET` 兩條路徑參數個數不同（活路徑）
+
+```cpp
+// GSBillingDBThread.cpp:790  4 個參數
+DO_QUERY_NO_PROFILE( L"exec dbo.EBP_BuyCashItemTake_SET", L"%d, %d, %d, %d",
+    % iTransNo % iUserUID % iServerGroupID % iUnitUID );
+
+// GSBillingDBThread.cpp:839  5 個參數（SERV_GLOBAL_CASH_PACKAGE）
+DO_QUERY_NO_PROFILE( L"exec dbo.EBP_BuyCashItemTake_SET", L"%d, %d, %d, %d, %d",
+    % iTransNo % iUserUID % iServerGroupID % iUnitUID % iProductPackageNUM );
+```
+
+⇒ **同一支 SP 被兩種 arity 呼叫**。SP 若定義了 `@iProductPackageNUM`（第 5 個）而無預設值，
+　則第一條路徑必定失敗；若有預設值，則第一條路徑會把 package 記成預設值。
+⇒ **兩種情況都是錯的**，差別只在「失敗」或「記錯」。
+⇒ `SERV_GLOBAL_CASH_PACKAGE` 在 `ServerDefine.h:4618`（`SERV_GLOBAL_COMMON` 區塊，**TWHK 開啟**）
+⇒ **TWHK 兩條路徑都活著。**
+
+#### bug 3 — `RemoveInvalidMark` 已被套用過的字串被重複消毒（真 bug，見 §3.9.5）
+
+`RemoveInvalidMark` 是**原地修改**（`IN OUT std::wstring&`），對呼叫端可見：
+被消毒過的字串若再流進另一條寫入路徑，會**被消毒第二次**（第一次的 `*` 不會變，但空格已經沒了）。
+⇒ 加上 §3.9.5 的「空格→`*`」，等於**公會公告、聊天訊息、信件內容的空格在部分路徑下永久消失**。
+
+### 3.10.5 反推結果：26 支高頻活 SP 的合約
+
+（`sites` = TWHK 活呼叫點數；`cols` = 可由 `FETCH_DATA` 觀測到的輸出欄位數）
+
+| SP | sites | 參數格式字串 | cols | 主要呼叫檔 |
+|---|---|---|---|---|
+| `P_LServerList_UPD` | 11 | `%d, %d, 1` / `%d, %d, 0` | 10 | Channel/Cn/GS/Global/Login LogDBThread |
+| `P_ReleaseTick_SEL` | 8 | `%d`（另 2 處無參數） | 5 | Channel/Cn/GS LogDBThread |
+| `gup_get_unit_uid` | 8 | `N\'%s\'` | 8 | GS/Global/Login GameDBThread |
+| `gup_insert_post_item` | 8 | `%d, %d, %d, %d, %d, N\'%s\'` | 9 | GS/Login GameDBThread |
+| `gup_update_item_seal` | 7 | `%d, %d` | 0 | Cn/GS GameDBThread |
+| `P_GSkill_New_UPD` | 7 | `%d, %d, %d, %d, %d`（2 處漏逗號） | 0 | GSGameDBThread |
+| `gup_update_guild_skill_point` | 6 | `%d, %d` | 8 | GS/Login GameDBThread |
+| `gup_insert_querystats` | 5 | `N\'%s\', %d ×6` | 0 | Cn/GS/GSRelay GameDBThread |
+| `gup_update_item` | 5 | `%d, %d, %d, %d` | 0 | Cn/GS GameDBThread |
+| `P_GCouple_Info_INT_UPD` | 5 | `%d, %d, %d, N\'%s\', N\'%s\', %d` | 0 | Cn/GS GameDBThread |
+| `P_QueryStats_INS` | 5 | `%d, N\'%s\', %d ×6` | 0 | Channel/Cn/GS LogDBThread |
+| `P_LServerList_Verify_On_SEL` | 5 | `%d, %d, N\'%s\'` | **30** | Channel/Cn/GS LogDBThread |
+| `P_LServerSimLayerTickLog_INS` | 5 | `%d, %d, %d, %d, N\'%s\', N\'%s\'` | 7 | Channel/Cn/GS LogDBThread |
+| `P_LServer_ErrorLog_INS` | 5 | `%d, N\'%s\', N\'%s\', N\'%s\', %d, N\'%s\'` | 6 | Channel/Cn/GS LogDBThread |
+| `mup_update_user_otp` | 5 | `%d, N\'%s\'` | 1 | Channel/Login AccountDBThread |
+| `gup_get_unit_info_by_unituid` | 5 | `%d` | **34** | GSGameDBThread, GSGameDBThread2nd |
+| `gup_check_nickname` | 5 | `N\'%s\'` | 0 | GSGameDBThread, GSGameDBThread2nd |
+| `P_GItemSocket_SET` | 4 | `%d ×8` | 0 | Cn/GS GameDBThread |
+| `mup_insert_querystats` | 4 | `N\'%s\', %d ×6` | 0 | Channel/GS/Global AccountDBThread |
+| `P_LChannelList_SEL` | 4 | `%d` | 14 | Channel/GS LogDBThread, GSLogDBThread2nd |
+| `P_LChannelReward_SEL` | 4 | `%d, %d` | 4 | Channel/GS LogDBThread, GSLogDBThread2nd |
+| `gup_update_title_hang` | 4 | `%d, %d, %d` | 5 | GSGameDBThread |
+| `gup_get_my_guild_info` | 4 | `%d` | 2 | GSGameDBThread, GSGameDBThread2nd |
+| `gup_insert_unsealed_skill` | 4 | `%d, %d` | 0 | GSGameDBThread |
+| `gup_update_Attribute` | 4 | `%d, %d, %d, %d` | 0 | GSGameDBThread |
+| `gup_get_guild_info` | 4 | `%d` | 15 | GS/Login GameDBThread |
+
+**規模統計（TWHK 活路徑）**：
+
+| 指標 | 數量 |
+|---|---|
+| 活呼叫記錄 | **703** |
+| 相異 SP | **483** |
+| 參數個數可反推 | 695 / 703（**98.9%**） |
+| 有可觀測輸出欄位 | **226 / 483（46.8%）** |
+| 完全無參數 | 106（`DO_QUERY_NO_ARG`） |
+
+### 3.10.6 ⚠️ 型別的致命陷阱：`UidType` 是 `__int64`，但格式字串用 `%d`
+
+```cpp
+// KncWX2Server/Common/KncUidType.h:3
+typedef __int64 UidType;
+```
+
+- **`%I64d` 在整個 `KncWX2Server/` 出現 0 次**
+- `%d` 出現 **7,567** 次
+- `static_cast<int>` 出現 1,158 次（很多就是為了把 `UidType` 塞進 `%d`）
+
+而 `boost::wformat` 對型別不符**預設不拋 `format_error`**（除非開 `BOOST_FORMAT_...` 檢查），
+所以 `__int64` 傳給 `%d` 是 **UB / 截斷**，不是明確錯誤。
+
+⇒ **反推時「`%d` = 32-bit」這個假設不成立**：必須回看變數宣告。
+⇒ 尤其 **`m_iUnitUID` / `m_iItemUID` / `m_iUserUID` 都是 `UidType`（64-bit）**，
+   寫進 SP 時可能已被截斷成 32-bit。
+⇒ **這是重寫時最容易「照抄然後資料壞掉」的一點**（與 §7.2.1 的三個型別陷阱並列）。
+
+### 3.10.7 反推器不可達的部分（重寫時必須另外處理）
+
+| 項目 | 為何不可達 | 對策 |
+|---|---|---|
+| `P_` 系列 SP 本體 | 無定義檔 | 從執行中 DB 匯出（§3.9.6） |
+| `DO_QUERY_NO_ARG( wstrQuerySP )` | 執行期拼接 | 手動逐案讀（`CnGameDBThread.cpp:440-514` 等） |
+| 輸出欄位名 | `FETCH_DATA` 只有變數名 | 需執行中 DB 的 `sys.dm_exec_describe_first_result_set` |
+| OUTPUT 參數 | 巨集把整句當 query | 從 `BeginFetch()` 後的第 1 欄慣例推測 |
+| 參數的 SQL 型別 | 格式字串只有 `d`/`s` | 從 C++ 變數型別反推（見 §3.10.6 陷阱） |
+
+⇒ **結論：反推可以重建「呼叫契約」（誰呼叫、幾個參數、什麼順序、回傳幾欄），
+但無法重建「SP 內部邏輯」。DB 層重寫的前置作業仍然是 §3.9.6 的匯出動作。**
+
 ## 4. SP 的契約（位置綁定）
 
 ### 4.1 `gup_create_unit` 完整契約
