@@ -74,18 +74,39 @@ container := DWORD(count, 大端) + element[count]
 
 ```
 KSerBuffer := DWORD(len, 大端)
-             + (len == 0 ? ∅ : BOOL(isCompressed) + raw[len])
+             + (len == 0 ? ∅ : BOOL(isCompressed, 1 byte，值 0/1) + raw[len])
 ```
 
-- `isCompressed` 為 1 byte bool。
-- 若 `isCompressed == true`，`raw` 的內容是：
+- `isCompressed` 是 `Put(bool)` ⇒ **1 byte，值 0/1**（不是 tag）。
+- 若 `isCompressed == true`，`raw[len]` 的內容是：
   ```
   DWORD(originalLen, 小端!) + zlib_deflate(data, level=1)
   ```
-  注意：`KSerBuffer::Compress()` 直接 `Write(&dwOriginSize, sizeof(dwOriginSize))`，**未做位元組序轉換**，故為原生小端。
-  壓縮用 `compress2(..., Z_BEST_SPEED=1)`。
+  `KSerBuffer::Compress()` 直接 `Write(&dwOriginSize, sizeof(dwOriginSize))`，**未做位元組序轉換**，故為原生小端。
+  壓縮用 `compress2(..., Z_BEST_SPEED = 1)`（`SerBuffer.cpp:101`）。
+  解壓時先讀 4 bytes 原長、再 `uncompress()`，並檢查 `dwRetSize == dwOriginSize`。
 
 > 這是一個真正的「大小端混用」陷阱：外層 `DWORD len` 是大端，內部壓縮標頭是原生小端。
+
+⚠️ **`len` 的語意會隨 `isCompressed` 改變 —— 這是重寫時最容易搞錯的一點：**
+
+| `isCompressed` | `len` 代表 | `raw` 長度 | **實際解出的 `KEvent` 內容長度** |
+|---|---|---|---|
+| `0` | **未壓縮資料長度** | `len` | `len` |
+| `1` | **壓縮後資料長度**（含那 4 bytes 原長前綴） | `len` | `originalLen`（**≠ `len`**） |
+
+也就是說 `len` **永遠是「後面跟著幾個 byte」**，不是「解壓後多大」。
+`KSerBuffer::Compress()` 會 `Clear()` 後重寫，所以 `GetLength()` 在壓縮後回傳的是**壓縮後**大小
+（`SerBuffer.cpp:108-112`）。
+
+⇒ **讀取端必須**先讀 `len` bytes 到暫存區、再看 `isCompressed` 決定要不要解壓，
+**不能**用 `len` 去 `resize` 解壓後緩衝（會得到「看起來正確但尾端被截斷」的 `KEvent`，
+症狀是 EventID 正確、參數卻全 0）。舊程式碼在 `SERIALIZE_DEFINE_GET` 裡
+先 `resize(len)` 再 `GetRaw(&m_buf[0], len)`，正是「照 `len` 配置」——
+之後 `UnCompress()` 才把它換成解壓內容，順序不能顛倒。
+
+另一個細節：`PutRaw` 會 `WriteTag(eTAG_RAWBYTES)`（`Serializer.cpp:344-351`），
+但 `tagging = false` 時 `WriteTag` 是空操作，所以**線上沒有 tag byte**。
 
 ### 5. `KEvent` 的線上格式
 
@@ -121,6 +142,31 @@ KPerformerInfo := DWORD(performerID, 大端) + std::set<UidType>
 `SERV_KEVENT_FROM` 啟用時（TWHK 服務版預設啟用），`m_usFromType` **不參與序列化**（不在 `Put` 清單中），
 它是進程內標記（`EFT_SERVER` / `EFT_CLIENT`），僅用於防止客戶端偽造來源。
 
+補充精確事實：
+
+* `UidType` = **`__int64`（8 bytes）**，定義於 `KncWX2Server/Common/KncUidType.h:3`
+  （客戶端側 `X2ServerProtocol/KncUidType.h:3` 同）。⇒ UID 一律 INT64 大端。
+* `m_kDestPerformer` 的 `m_setUID` 是 `std::set<UidType>`，所以是**升冪排序**的
+  —— 序列化順序就是排序結果，重寫時若用雜湊集合會產生不同的位元組流（ICV 不受影響，
+  但封包比對測試會失敗）。
+* `m_anTrace[]` 是 **`INT64`**，兩個，固定存在（即使不用也是 0）。
+* `KEvent` 的 `m_kbuff` 即使沒有 payload 也會寫 `DWORD 0`（4 bytes），
+  所以**最小 `KEvent` = 4 + 4 + 16 + 2 + 4 = 30 bytes**（`N = 0`，無 UID、無 payload）。
+
+**最小線路封包長度推導**（可直接當測試斷言）：
+
+```
+payloadLen = 30                                   // 最小 KEvent
+padBytes   = 8 - ((30 + 1) % 8) = 8 - 7 = 1       // 範圍 1..8
+P          = 30 + 1 + 1 = 32                      // 必為 8 的倍數
+recordLen  = 4 + 4 + 8 + 32 + 10 = 58
+wireLen    = 2 + 58 = 60                          // 前綴的值（59）含自己 2 bytes，故實際在位元流上佔 60
+```
+
+⇒ **合法的最小 TCP 封包在位元流上佔 60 bytes**（長度前綴的值為 **59**）；
+小於 59 的封包必定不是合法 `KEvent`
+（但仍會通過 `IsValidSize` 的 27 bytes 下限，靠 ICV 失敗被擋下）。
+
 ### 6. 加密記錄：`KSecureBuffer`
 
 #### 6.1 參數
@@ -135,8 +181,10 @@ KPerformerInfo := DWORD(performerID, 大端) + std::set<UidType>
 | `ICVSize` | **10 bytes**（HMAC-MD5 截斷） |
 | `BlockSize` | 8 bytes（DES） |
 | `MaxExtraPadBlocks` | 1 |
-| 加密演算法 | `CryptoPP::CBC_Mode<DES>` |
-| 認證演算法 | `CryptoPP::HMAC<MD5>`，`TruncatedFinal(icv, 10)` |
+| 加密演算法 | `CryptoPP::CBC_Mode<DES>`（`SecurityAssociation.cpp:268-278`） |
+| 認證演算法 | `CryptoPP::HMAC<MD5>`，`TruncatedFinal(icv, 10)`（`SecurityAssociation.cpp:292-303`） |
+| 金鑰來源 | `HSecurityAssociation` 的 `m_bsAuthKey` / `m_bsCryptoKey`，長度取自串流內容（8） |
+| DES 金鑰 | **8 bytes，無 parity 調整**（直接當 raw key 給 CryptoPP） |
 
 #### 6.2 記錄格式（送出方向，`Create_notRWM`）
 
@@ -149,15 +197,23 @@ offset  size   content
 P = payloadLen + padBytes + 1
 ```
 
-其中：
+其中（`KNCSDK/Include/KncSecurity/SecureBuffer.cpp:387-419` 的 `GeneratePadding`）：
 
 ```
-padBytes = 8 - ((payloadLen + 1) % 8) + 8 * (nRand % 2)     // nRand 恆為 0（已註解掉）
+padBytes = 8 - ((payloadLen + 1) % 8) + 8 * nRandBlocks
+nRandBlocks = nRand % (MaxExtraPadBlocks + 1)     // nRand = 0（隨機源已註解掉）⇒ nRandBlocks 恆為 0
 ```
 
-因此實務上 `padBytes = 8 - ((payloadLen+1) % 8)`，範圍 1..8。
+因此實務上 `padBytes = 8 - ((payloadLen+1) % 8)`，**範圍 1..8（永不為 0）**。
 填充內容為 `1,2,3,...,padBytes`（RFC 2406 風格）。
-密文最後一個 byte 是 `padBytes`（1 byte，**未加密前附加**，所以實際是加密的一部分）。
+⚠️ 順序是：`payload ‖ pad ‖ padBytes(1 byte)` **全部一起送進 CBC 加密**
+（`GenerateCrypt` 先 append pad 再 `Append(pad.length(), 1)`，最後才 `Encryption(...)`）。
+所以 **`padBytes` 也是密文的一部分**，不是明文尾綴。
+
+⚠️ **`nRand` 註解掉是刻意的**：程式碼保留 `MaxExtraPadBlocks = 1` 與整個 `nRandBlocks` 計算，
+但「隱藏真實長度」的隨機 padding 從未生效。⇒ 重寫時**不要**「順手」把它打開，
+否則 DES 區塊數會變成 1 或 2 個區塊浮動，舊伺服器的 `IsValidPadding` 仍可接受（它只驗證 1..padBytes），
+但流量特徵會改變、且與封包擷取比對會失敗。
 
 ICV：
 
@@ -171,15 +227,82 @@ ICV = HMAC-MD5(authKey, bytes[0 .. 16+P))[0..10)
 
 #### 6.3 接收驗證順序（`IsAuthentic_notRWM`）
 
-1. `IsValidSPIndex`：讀取 offset 0 的 4 bytes 為 SPI，檢查 SADB 是否存在；不存在則回退到 SPI 0（default SA）。
-2. `IsValidSize`：長度至少 `4+4+8+10` = 26 bytes。
-3. （非 SPI 0 且 `bCheckSequenceNum`）`IsValidSequenceNum_notRWM`：要求 `Seq == LastSeq + 1`（嚴格遞增，無 replay window）。
-4. `IsValidICV`：以 `authKey` 重算 HMAC-MD5，取前 10 bytes 比對；以常數時間比較為佳（原始碼用 `memcmp`）。
-5. 驗證通過後 `GetPayload_notRWM`：解密、讀取最後 1 byte 的 `padBytes`、檢查填充值 `1..padBytes`、截除。
+1. `IsValidSPIndex`（`SecureBuffer.cpp:476-488`）：
+   ⚠️ **實作與名稱不符** —— 它**會讀出** offset 0 的 4 bytes 到 `nSPIndex`，
+   但**回傳值檢查的是 `m_nSPIndex`（建構時傳入的本端 SPI），不是封包裡的 SPI**：
 
-#### 6.4 SPIndex 0 的預設 SA
+   ```cpp
+   nSPIndex = *reinterpret_cast< const SpiType* >( m_bsBuf.data() );   // 讀出來…
+   //return GetSADB().Find( nSPIndex );          // ← 已被註解掉
+   return GetSADB().Find( m_nSPIndex );           // 實際檢查的是建構子參數
+   ```
 
-`KSADatabase` 建構時插入 `SPI 0 → KSecurityAssociation()`（金鑰全為 0 的預設物件）。
+   註解說明（`060302. florist`）是「讓伺服器端不要被客戶端送來的 SPIndex 牽著走」。
+   ⇒ **接收端必須用「自己預期的 SPI」建立 `KSecureBuffer`**；封包內的 SPI 欄位
+   在驗證路徑上**只被讀出、不被信任**（但仍參與 ICV 計算，所以不能亂填）。
+2. `IsValidSize`（`SecureBuffer.cpp:464-474`）：長度至少
+   `4(SPI) + 4(Seq) + 8(IV) + 1(padLen) + 10(ICV)` = **27 bytes**
+   —— 注意**含那 1 byte 的 padLen**，所以是 27 不是 26。
+   這只是寬鬆的快速檢查（註解直言「Assume no padding for quick check」）；
+   真正的長度一致性由 `GetPayload_notRWM` 的切片範圍檢查負責。
+3. （非 SPI 0 且 `bCheckSequenceNum`）`IsValidSequenceNum_notRWM`
+   （`SecurityAssociation.cpp:144-167`）—— **不是**「必須 +1」，規則如下：
+
+   | 條件 | 結果 |
+   |---|---|
+   | `Seq == 0` | **拒絕**（0 保留給 SPI 0 的第一個封包） |
+   | `Seq > LastSeq` | 接受，`LastSeq = Seq` |
+   | `Seq == LastSeq` | **拒絕**（重播） |
+   | `Seq < LastSeq` 且 `LastSeq != 0xFFFFFFFF` | **拒絕** |
+   | `Seq < LastSeq` 且 `LastSeq == 0xFFFFFFFF` | 接受（**序號回繞**） |
+
+   即「**嚴格遞增，但允許回繞一次**」，**沒有 replay window**。
+   （`MAX_SEQUENCE_NUM = 0xFFFFFFFF`，`SecurityAssociation.h:18`。）
+   ⚠️ 這比典型 IPsec 寬鬆：只要序號比上次大就接受，中間的缺口不補。
+   重寫時若採用滑動視窗（RFC 4303）反而會**拒絕舊客戶端**在回繞後送來的合法封包。
+4. `IsValidICV`（`:513-540`）：取 `buf[len-10 .. len)` 為收到的 ICV、`buf[0 .. len-10)` 為被認證資料，
+   以 `authKey` 重算 HMAC-MD5 並截斷 10 bytes 比對。
+   ⚠️ 比對用的是 `KByteStream`（`std::vector`）的 `operator!=`，**會在第一個不同 byte 就返回**，
+   不是常數時間比較。⇒ 理論上存在 timing oracle；重寫時應改用 `crypto.timingSafeEqual`，
+   但**不影響互通性**（只影響驗證失敗時的回應時間）。
+   失敗時會 `START_LOG` 印出 `SPI / icv / icvCompare` 三個值（`:529-534`）——
+   **不要在生產環境保留這行 log**（等於把預期 ICV 直接寫進日誌）。
+5. 驗證通過後 `GetPayload_notRWM`（`:276-322`）：切出 `crypt = buf[16 .. len-10)`、以 IV 解密、
+   讀取最後 1 byte 的 `padBytes`、檢查填充值確為 `1..padBytes`、截除
+   （`payload.resize(len - padBytes - 1)`）。
+
+⚠️ **SPI 0 完全不檢查序號也不遞增序號**（`Create_notRWM` 的
+`if( !IsDefaultSPIndex() ) GetSA().IncrSequenceNum();`，`:236-241`）。
+⇒ 第一個 `E_ACCEPT_CONNECTION_NOT` 永遠帶 `Seq = 0`，且預設 SA 的 `LastSequenceNum` 停在 0。
+重寫時若對 SPI 0 也做序號檢查，**握手會在第一個封包就失敗**。
+
+#### 6.4 SPIndex 0 的預設 SA ⚠️ 金鑰是**寫死的韓文常數**
+
+`KSADatabase` 建構時插入 `SPI 0 → KSecurityAssociation()`（`SADatabase.cpp:12-24`）。
+
+**預設 SA 的金鑰不是隨機、也不是全 0，而是硬編碼的 CP949 韓文字串**
+（`SecurityAssociation.cpp:38-39`，`ByteStream::Assign(const T&, size_t)` 是
+`reinterpret_cast<const unsigned char*>(&obj)` 的**原始記憶體拷貝**，`ByteStream.h:27-30`）：
+
+```cpp
+m_bsAuthKey  .Assign( "임시로만드는키",   AUTH_KEY_SIZE   );   // 14 bytes in CP949 → 取前 8
+m_bsCryptoKey.Assign( "해커들절대모를키", CRYPTO_KEY_SIZE );   // 16 bytes in CP949 → 取前 8
+```
+
+| 用途 | 原始字串 | CP949 bytes | 長度 | **實際使用的 8 bytes（hex）** |
+|---|---|---|---|---|
+| AuthKey | `임시로만드는키` | `C0 D3 BD C3 B7 CE B8 B8 B8 C5 B0 D9` | 14 | `C0 D3 BD C3 B7 CE B8 B8` |
+| CryptoKey | `해커들절대모를키` | `C7 D8 C4 BF B5 E9 C0 FD B8 F0 B8 A6 C5 B0` | 16 | `C7 D8 C4 BF B5 E9 C0 FD` |
+
+⇒ **第一個 `E_ACCEPT_CONNECTION_NOT` 是可以用這兩把金鑰解開的** ——
+這代表舊協定的握手階段**完全沒有機密性**（金鑰寫在客戶端二進位裡）。
+重寫時務必保留這個行為以維持互通，但要在相容層標記為「已知弱點」，
+且**新協定（第三部分）不得沿用**。
+
+⚠️ 注意 `KSecurityAssociation` 的初始值：`m_nSequenceNum(1)`、`m_nLastSequenceNum(0)`、
+`m_nReplayWindowMask(0)`（`:34-36`）。若建構子未把 `m_nSequenceNum` 歸零，
+**第一個封包會帶 `Seq = 1` 而不是 0** —— 兩邊都必須一致（`IsValidSequenceNum_notRWM`
+對 `Seq == 0` 直接拒絕），否則握手第一個封包被丟棄。
 **設計意圖**（原始碼註解明述）：TCP 連線建立後，第一筆 `E_ACCEPT_CONNECTION_NOT` 必須以 SPI 0 驗證，
 因為此時客戶端還沒有正式金鑰。
 
@@ -197,9 +320,27 @@ Server                                    Client
   │  ◄──────── 後續封包以 spi 加密 ──────────  │
 ```
 
-`KSecurityAssociation` 的序列化內容（`SERIALIZE_*`）：`authKey`（`KByteStream` = DWORD len + bytes，8 bytes）、
-`cryptoKey`（8 bytes）、`sequenceNum`、`lastSequenceNum`、`replayWindowMask`。
-`ResetRandomizeKey()` 以 `CryptoPP::RandomNumberGenerator` 產生金鑰。
+`KSecurityAssociation` 的序列化內容（`SecurityAssociation.cpp:12-28`，順序即線上順序）：
+
+| # | 欄位 | 型別 | bytes |
+|---|---|---|---|
+| 1 | `m_bsAuthKey` | `KByteStream`（`DWORD` len + raw） | 4 + 8 |
+| 2 | `m_bsCryptoKey` | `KByteStream` | 4 + 8 |
+| 3 | `m_nSequenceNum` | `SeqType`（`uint32`） | 4 |
+| 4 | `m_nLastSequenceNum` | `SeqType` | 4 |
+| 5 | `m_nReplayWindowMask` | `DWORD` | 4 |
+
+合計 **36 bytes**（在 `KEvent` 內，整數為**大端**）。
+
+⚠️ **`m_nReplayWindowMask` 會被序列化、但 `IsValidSequenceNum_notRWM` 完全不使用它。**
+它是舊的滑動視窗機制（對應 `IsValidSequenceNum` 那條路徑）留下的殘骸。
+⇒ 重寫時必須**照樣寫入/讀出這個欄位**（否則 SA 位元組長度不符），但**不要**據此實作 replay window。
+
+`ResetRandomizeKey()`（`:82-110`）不是用 `CryptoPP::RandomNumberGenerator`，而是
+**`boost::mt19937` + `boost::uniform_int<DWORD>(1, 255)`**，且 RNG 是 `static`（跨 SA 共用、非加密安全）：
+逐 byte 填 `AUTH_KEY_SIZE` 與 `CRYPTO_KEY_SIZE`（各 8 bytes），值域 **1..255（不含 0）**。
+⇒ 正式金鑰的熵上限只有 `8 × log2(255) ≈ 63.9 bits`，且**沒有** seed 外部熵源。
+這是可重寫的第二個弱點。
 
 `SECURE_KEY_WAITING_TIME`：伺服器等待客戶端回送金鑰確認的時間，逾時則 `ReserveDestroy()`。
 
@@ -222,6 +363,37 @@ bytes[2..)   = KSecureBuffer 記錄
 - **注意**：長度前置是**小端**（`bsbuff.Assign(len, sizeof(USHORT))` 直接寫記憶體），
   與封包內部的**大端**序列化形成對比。這是 legacy wire 最容易寫錯的地方。
 
+**接收端的精確行為**（`KncWX2Server/Common/Socket/Session.cpp:24-84`）：
+
+```cpp
+USHORT usPacketLen = 0;
+memcpy( &usPacketLen, m_ovlRecv.m_pBuffer, sizeof(usPacketLen) );   // 原生 LE
+if( m_ovlRecv.m_dwLeft >= usPacketLen ) {
+    KSecureBuffer kSecBuff( spSession->m_nSPIndex,
+                            m_ovlRecv.m_pBuffer + sizeof(usPacketLen),
+                            usPacketLen - sizeof(usPacketLen) );     // ★ 可能下溢
+    if( !kSecBuff.IsAuthentic_notRWM( spSession->IsCheckSequenceNum() ) ) { … }
+    else {
+        KByteStream payload;
+        kSecBuff.GetPayload_notRWM( payload, false );   // ★ 第二個參數 false
+        spSession->OnRecvCompleted( payload );
+    }
+}
+```
+
+三個必須照抄／必須修掉的點：
+
+1. **`usPacketLen` 包含自己的 2 bytes**，所以送出的值是 `2 + secureRecordLen`。
+   ⇒ 合法最小值是 `2 + 27 = 29`。
+2. ⚠️ **`usPacketLen - 2` 是無號運算，沒有下界檢查**。若攻擊者送 `usPacketLen = 0` 或 `1`，
+   `0 - 2` 會下溢成 `0xFFFFFFFE`，直接丟給 `KByteStream::assign(ptr, 4294967294)` ⇒
+   **配置失敗／讀越界／當機**。重寫時**必須**加上
+   `if (usPacketLen < 2 + MIN_RECORD_LEN) { disconnect(BadLength); return; }`。
+   這是本檔案中最實際的遠端 DoS 面（比 `MAX_PACKET_SIZE` 檢查更早觸發）。
+3. **`GetPayload_notRWM(payload, false)` 的第二個參數是 `false`** —— 因為
+   `IsAuthentic_notRWM` 已經驗證過一次，避免重複計算 HMAC（每封包省一次 MD5）。
+   重寫時若把驗證放進 `getPayload` 內部，會變成每封包算兩次 HMAC。
+
 **位元組序總表**
 
 | 位置 | 位元組序 |
@@ -236,10 +408,59 @@ bytes[2..)   = KSecureBuffer 記錄
 
 | 常數 | 值 | 出處 |
 |---|---|---|
-| `E_HEART_BEAT` 發送週期 | 15 秒 | `KSession::Tick` |
-| zombie 判定 | 60 秒無心跳 | `KSession` |
-| 心跳封包 | 不記錄 log、不寫統計 | `if (m_usEventID != E_HEART_BEAT)` 守衛 |
-| `Run()` 迴圈等待 | 100 ms（0.1s） | `WaitForMultipleObjects(..., 100)` |
+| `E_HEART_BEAT` **主動發送**週期 | 15 秒，**僅 Proxy 端**（`if(m_bIsProxy)`） | `Session.cpp:303-325` |
+| 心跳前置條件 | `m_bAuthKeyRecved == true` 才會送 | `Session.cpp:313` |
+| zombie 判定 | 60 秒內沒收到任何封包（`m_bCheckHBTick && now - HB > 60000`） | `Session.cpp:340` |
+| zombie 動作 | `SetDisconnectReason(eSIColDR_Heart_Beat)` + `ReserveDestroy()` | `Session.cpp:362-364` |
+| 心跳封包 | 不記錄 log、不寫統計 | `Session.cpp:436`、`:627` |
+| `Run()` 迴圈等待 | 100 ms | `WaitForMultipleObjects(..., 100)` |
+
+⚠️ **兩個最容易誤解的地方**：
+
+1. **心跳是「Proxy 主動送」，不是「雙向送」。** `m_bIsProxy` 為真的 Session（代表遠端玩家的
+   代理）每 15 秒送一次 `E_HEART_BEAT`；非 proxy 端**只被動檢查**收到的時間戳。
+   ⇒ 重寫時若做成雙向心跳，會多出約 1 倍的心跳流量。
+   `SERV_SESSION_HEART_BEAT_CHECK_BUG_FIX`（`ServerDefine.h:3516`）
+   修正了「`Tick()` 內兩次 `GetTickCount()` 不一致導致心跳計時器永不更新」的老 bug ——
+   修法是把 tick 值抄到 `dwOldHBTick` 再比較（`Session.cpp:307-311`）。
+   **目前版本已啟用此修正**，所以 60 秒判定用的是「同一輪 Tick 的兩個時間戳」。
+2. **60 秒是 idle timeout，不是「心跳間隔」的倍數。** 只要有任何封包到達就算活著
+   （`m_dwHBTick` 在每個送到的事件上更新，`Session.cpp:436` 只是在寫 log/統計時略過心跳）。
+   ⇒ 繁忙連線（每秒都在同步）**永遠不會**觸發 zombie 判定，不需要心跳。
+
+**收包上限**：`MAX_PACKET_SIZE = 32768`（`Common/Socket/Overlapped.h:3`，
+另有註解掉的 16384 / 65536 版本）。`SERV_CHECK_RECV_BUFFER_FULL`（`ServerDefine.h:1740`）
+啟用後，`usPacketLen > 32768` 即記錄 `"[Disconnect] Recv Buffer Full!"` 並斷線
+（`Session.cpp:86-97`，`eSIColDR_RecvBufferFull`）。
+
+⚠️ **這個檢查實際上永遠不會觸發** —— 原因有三，重寫時不要誤以為它提供了上限保護：
+1. `m_ovlRecv` 的緩衝就是 `char m_pBuffer[MAX_PACKET_SIZE]`（`Overlapped.h:37`），
+   且 `WSARecv` 的 `len` 由 `MAX_PACKET_SIZE - m_dwLeft` 決定（`SocketObject.cpp:206`），
+   所以 `m_dwLeft <= 32768` 恆成立。
+2. 進入檢查前已先通過 `m_dwLeft >= usPacketLen`（`:34`），
+   故 `usPacketLen <= m_dwLeft <= 32768`。
+3. 檢查是 `else if`，接在 `if( m_dwLeft >= usPacketLen )` 之後。
+
+⇒ 該分支是**死碼**；真正的邊界是「累積緩衝 32 KB 滿了就停止 `WSARecv`」。
+真正的長度攻擊面是上面第 2 點的 `usPacketLen - 2` 下溢。
+所以**單一 TCP 訊息不可能超過 32 KB**；
+`KEvent` 若序列化超過此值，接收端會**永遠等不齊資料**（不是明快地斷線），
+直到 zombie 60 秒 timeout。
+
+⚠️ **送出端只擋不擋？不擋。** `KSession::SendPacket` 的檢查
+（`Session.cpp:442-452`，`SERV_CHECK_RECV_BUFFER_FULL`）**只寫 log、完全沒有回傳或中斷**：
+
+```cpp
+if( bsbuff.length() > MAX_PACKET_SIZE ) {
+    START_LOG( cout, L"[check] max packet size… recv buffer full…" ) …;
+    // 不做任何處理，只留 log！
+}
+```
+
+⇒ 超過 32 KB 的封包**照樣送出**，對端則卡在 `m_dwLeft >= usPacketLen` 永遠不成立。
+重寫時必須把這個「只 log」改成**送出前拒收並回報**，同時自行保證
+`KEvent` 序列化後 ≤ `32768 - 2 - 27 = 32739` bytes。
+這是全篇最典型的「舊系統靜默失敗」案例：沒有例外、沒有錯誤碼，只有 60 秒後莫名斷線。
 
 ### 9. 參考實作：TypeScript 骨架
 
@@ -282,9 +503,10 @@ export class LegacyWriter {
 export interface SecureRecord { spi: number; seq: number; iv: Uint8Array; cipher: Uint8Array; icv: Uint8Array; }
 
 export function encodeRecord(sa: SecurityAssociation, payload: Uint8Array): Uint8Array {
-  const seq = sa.nextSeq();
+  // ★ SPI 0 = 預設 SA：序號「不遞增」，且永遠送建構子給的初始值（1）
+  const seq = sa.spi === 0 ? sa.seq : sa.nextSeq();
   const iv  = randomIv();                       // 8 bytes，'A'..'h'
-  const padLen = 8 - ((payload.length + 1) % 8);
+  const padLen = 8 - ((payload.length + 1) % 8);  // 1..8，永不為 0
   const plain = new Uint8Array(payload.length + padLen + 1);
   plain.set(payload, 0);
   for (let i = 1; i <= padLen; i++) plain[payload.length + i - 1] = i;
@@ -296,6 +518,16 @@ export function encodeRecord(sa: SecurityAssociation, payload: Uint8Array): Uint
   return concat(head, icv);
 }
 ```
+
+> **⚠️ `encodeRecord` 必須逐條對齊的三個細節**（寫錯就是「封包看起來合法但對端解不開」）：
+>
+> 1. **`padLen` 範圍是 1..8，不是 0..7。** 當 `(payload.length + 1) % 8 == 0` 時
+>    `padLen = 8`（會多出整整一個 DES 區塊）。若改成 PKCS#7 的 0..7 語意，長度會差 8 bytes。
+> 2. **`padLen` 那個 byte 也在密文裡**（`plain[plain.length-1]`），不是明文尾綴。
+> 3. **SPI 0 不遞增序號**。`KSecurityAssociation` 的初始 `m_nSequenceNum = 1`，
+>    所以**第一個 `E_ACCEPT_CONNECTION_NOT` 帶 `Seq = 1`**（不是 0 —— 0 會被
+>    `IsValidSequenceNum_notRWM` 直接拒絕，但那條路徑對 SPI 0 不執行，所以 0 也可接受，
+>    只是實際送的永遠是 1）。重寫時兩端都應「SPI 0 固定送 1」。
 
 > **注意**：Node/Bun 內建 crypto **不支援 DES**（OpenSSL 3 預設關閉 legacy provider）。
 > 相容層必須自帶純 TS 的 DES 實作（`packages/legacy-secure/src/des.ts`），或載入 OpenSSL legacy provider。

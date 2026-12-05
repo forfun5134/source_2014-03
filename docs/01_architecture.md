@@ -318,46 +318,181 @@ FieldManager:AddFieldInfo {
 
 ### 5.3 客戶端 P2P 狀態同步（差分編碼）
 
-`KDYNAMIC_UNIT_USER_SYNC`（`X2Lib/X2FrameUDPPack.h`）是本專案最有價值的設計之一：
+`KDYNAMIC_UNIT_USER_SYNC`（**`X2Lib/X2UDPPacket.h:237`**，不是 `X2FrameUDPPack.h`）
+是本專案最有價值的設計之一：以 `USHORT m_usDataFieldFlag` 的**位元遮罩**表示「哪些欄位有變」，
+只序列化變動的欄位。
+
+**欄位表（實測，含真實型別）**：
+
+| bit | 遮罩常數 | 欄位 | **型別** | 說明 |
+|---|---|---|---|---|
+| 0 | `nowState` | `m_ucNowState` | `UCHAR` | 單位狀態 ID |
+| 1 | `nowAction` | `m_ucNowAction` | `UCHAR` | 動作 ID |
+| 2 | `stateChangeNum` | `m_cStateChangeNum` | `char` | 狀態切換序號 |
+| 3 | `PosX` | `m_usPosX` | **`USHORT`＝`half`** | **IEEE 754 binary16 位元樣式**（不是整數、不是 f32） |
+| 4 | `PosY` | `m_fPosY` | **`float`** | 高度（`SERV_9TH_NEW_CHARACTER` 相關的特殊處理） |
+| 5 | `PosZ` | `m_usPosZ` | **`USHORT`＝`half`** | 同上 |
+| 6 | `lastTouchLineIndex` | `m_ucLastTouchLineIndex` | `UCHAR` | 所在線段索引 |
+| 7 | `NowHpPercent` | `m_fNowHp` | **`float`** | 常數名是 Percent，但**實際是 float 值** |
+| 8 | `NowMpPercent` | `m_fNowMp` | **`float`** | 同上 |
+| 9 | `EncodedData` | `m_cEncodedData` | `char` | 位元打包（見下） |
+| 10 | `EncodedDataFromCannonBallCountAndEtc` | `m_sEncodedDataFromCannonBallCountAndEtc` | **`SHORT`**（`SERV_9TH_NEW_CHARACTER`）／`char`（舊） | 砲彈數 + 其他 |
+| 11 | `RandomTableIndex` | `m_usRandomTableIndex` | **`USHORT`** | **亂數表索引**（見下，關鍵） |
+| 12 | `HitCount` | `m_ucHitCount` | `UCHAR` | 攻擊次數 |
+| 13 | `HittedCount` | `m_ucHittedCount` | `UCHAR` | 被擊次數 |
+| 14 | `NumOfDeBuff` | `m_ucNumOfDeBuff` | `UCHAR` | debuff 數 |
+| 15 | `RelativePos` | `m_dwRelativePos` | `DWORD` | **16 個單位 × 2 bit 的「左右方位」位元圖**（見下） |
+
+⚠️ **⚠️ 三個「規格書常寫錯」的地方**：
+
+1. **`PosX` / `PosZ` 是 `half`（IEEE 754 binary16）的位元樣式，`PosY` 才是 `float`。**
+   本遊戲是「線性地圖」模型：X/Z 是沿線段的參數化位置，用 `floatToHalf()` 壓成 16 bit
+   （`KTDXLIB/KTDXCommonFunc.h:641-727`），接收端以 `halfToFloat()` 還原
+   （`X2GUUser.cpp:32469`、`:32473`；`_DecodeUserSyncPos`）。
+   **不要**把三者都當 f32 —— 封包會多 8 bytes/單位/次且與舊客戶端 wire format 不相容；
+   **也不要**當成「整數定點」—— 它是**真正的半精度浮點**，尾數 10 bit，
+   數值誤差半徑隨值域縮放（這是同步畫面抖動的來源之一）。
+2. **`NowHpPercent` 遮罩名與實際型別不符**：欄位是 `float m_fNowHp`（血量值，非 0–1 百分比），
+   常數名只是歷史遺留。
+3. **`RandomTableIndex` 是 `USHORT`，隨每個同步封包傳送，且它是「狀態」不是「消耗品」。**
+   發送方（該單位的擁有者）決定索引值，接收方**直接覆寫**（`X2GUUser.cpp:32448`
+   `m_usRandomTableIndex = SyncPacket.m_usRandomTableIndex;`）。
+   索引值本身由 32,000 筆亂數表的排列決定（`CKTDXRandomNumbers::RANDOM_NUMBER_COUNT`），
+   每個單位在建立時以 `rand() % RANDOM_NUMBER_COUNT` 播種（`X2GUUser.h:844`、
+   `X2GUUser.cpp:7357`），並在部分動作後遞增重播（如 `X2GUNPC.cpp:8413` 的 `+ 1234`）。
+
+   消費者端一律以 `GetRandomInt(offset)` / `GetRandomFloat(offset)` 讀：
+   `X2GUUser.h:1771-1776` 的 `GetRandomIntFuture/GetRandomFloatFuture` 使用
+   **`m_FrameDataFuture.syncData.m_usRandomTableIndex`**（預測／未來幀），
+   非 Future 版使用 `m_FrameDataNow`。
+   ⇒ 這是「**客戶端權威、且帶預測幀**」的隨機數設計：同一單位的攻擊判定、
+   爆擊、掉寶都在擁有者端算完後以索引同步給對手。
+   **重寫時必須保留兩個語意**：(a) 索引是同步狀態而非 RNG 內部游標；
+   (b) Now / Future 兩份索引並存（否則 rollback 預測會與舊客戶端不同步）。
+
+**bit 15 `RelativePos` 的內容（很容易被誤讀成座標）**：
+
+不是位置，是**「自己相對其他單位的左右方位」2-bit 位元圖**。
 
 ```cpp
-USHORT m_usDataFieldFlag;   // 位元遮罩，指出「哪些欄位有變」
+// X2Lib/X2GUUser.h:4156 — 讀取第 iUnitIndex 個單位的方位
+int GetRelativePos( int iUnitIndex ) const {
+    return ( GetSyncData( true ).m_dwRelativePos >> ( iUnitIndex * 2 ) ) & 0x3;
+}
 ```
 
-| bit | 欄位 | 型別 |
+| 值 | 意義 |
+|---|---|
+| 0 | 無／不在範圍內（未寫入即 0） |
+| 1 | 主機視角的「左」（寫入端已做左右翻轉，見下） |
+| 2 | 主機視角的「右」 |
+
+寫入端在 `CX2GUUser::PhysicProcess_UpdateRelativePos`（`X2GUUser.cpp:36759-36846`）：
+只有 `iNewLocalDirection == 1 || == 2` 才寫入（`:36844`），
+且當「主機說左、我看到右」時會**交換 1↔2**（`:36814-36822` 的 `case 1: →2` / `case 2: →1`），
+因為每個客戶端的「左」是相對自己面朝方向的。
+
+容量上限：`MAX_GAME_USER_UNIT_NUM = 16`（`X2Lib/X2Define.h:49`）⇒ 16 × 2 = 32 bit 剛好塞滿 `DWORD`。
+**若要支援超過 16 個單位，這個欄位就必須換成 2 個 `DWORD`** —— 這是「房內人數上限 16」的硬性來源之一，
+不只是 UI 限制。
+
+**序列化實作**（`X2Lib/X2UDPPacket.cpp:189` / `:285`）：
+
+```cpp
+void KDYNAMIC_UNIT_USER_SYNC::Serialize( BYTE*& pbyBuffer, const KDYNAMIC_UNIT_USER_SYNC* pPrevSync )
+{
+    m_usDataFieldFlag = eUnitUserSync_DataField_No;
+    if( pPrevSync == NULL || pPrevSync->m_ucNowState != m_ucNowState )
+        m_usDataFieldFlag |= eUnitUserSync_DataField_nowState;
+    // … 逐欄位比對 …
+    _Serialize( pbyBuffer, m_usDataFieldFlag );        // 先寫 flag 本身
+    if ( m_usDataFieldFlag & eUnitUserSync_DataField_nowState )
+        _Serialize( pbyBuffer, m_ucNowState );
+    // … 依 flag 逐欄位寫 …
+}
+```
+
+`_Serialize` / `_Deserialize` 是**純 POD 拷貝 + 邊界檢查**（`X2UDPPacket.cpp:3-23`）：
+
+```cpp
+template<typename T> static inline void _Serialize( BYTE*& pbyBuffer, const T& tData_ ) {
+    *( (T*) pbyBuffer ) = tData_;      // ★ 直接指派，native little-endian，無對齊填充
+    pbyBuffer += sizeof(T);
+}
+template<typename T> static inline bool _Deserialize( const BYTE*& pbyBuffer, const BYTE* pbyEnd, T& tData_ ) {
+    if( pbyEnd - pbyBuffer >= sizeof(T) ) {
+        tData_ = *( (const T*) pbyBuffer );
+        pbyBuffer += sizeof(T);
+        return true;
+    }
+    return false;
+}
+```
+
+⇒ **每一位元組都是 native little-endian，且欄位之間沒有任何 padding**
+（雖然 C++ struct 在記憶體中有 padding，但序列化是逐欄位寫，所以 wire 上沒有）。
+**唯一的例外是 `m_usDataFieldFlag` 自己**：它是最先寫的 2 bytes LE。
+
+`m_cEncodedData` 的位元打包：
+
+| 位元 | 遮罩 | 意義 |
 |---|---|---|
-| 0 | `nowState` | 1 byte |
-| 1 | `nowAction` | 1 byte |
-| 2 | `stateChangeNum` | 1 byte |
-| 3 | `PosX` | float |
-| 4 | `PosY` | float |
-| 5 | `PosZ` | float |
-| 6 | `lastTouchLineIndex` | byte |
-| 7 | `HP` | int |
-| 8 | `MP` | int |
-| 9 | `EncodedData` | byte |
-| 10 | `CannonBall/Etc` | 7 bits |
-| 11 | `RandomTableIndex` | byte |
-| 12 | `HitCount` | byte |
-| 13 | `HittedCount` | byte |
-| 14 | `NumOfDeBuff` | byte |
-| 15 | `RelativePos` | DWORD |
+| 7 | `0x80` | `IsRight`（面朝右） |
+| 6 | `0x40` | `FrameStop` |
+| 5 | `0x20` | `DirectChange` |
+| 4–2 | `0x1C` | **未使用**（`DecodeStateChangeNum` 只存在於 `X2UDPPacket.h:613` 的**註解區塊**；現行版本改用獨立的 `m_cStateChangeNum` 欄位，見 bit 2） |
+| 1–0 | `0x03` | `HyperModeCount` |
 
-`Serialize(pbyBuffer, pPrevSync)` 對照「上一個已送出的快照」算出 flag，只寫變動欄位；
-`Deserialize` 把收到的欄位 **OR 進**現有狀態（不是覆蓋整個結構）。
-`m_cEncodedData` 位元打包：`IsRight(0x80)`、`FrameStop(0x40)`、`DirectChange(0x20)`、`HyperModeCount(0x03)`。
-砲彈數量在一般版本佔 7 bits（左移存放）；`SERV_9TH_NEW_CHARACTER` 版本改用完整 `SHORT`。
+編碼器在 `X2Lib/X2UDPPacket.h:385-455`（`EncodeIsRight` / `EncodeFrameStop` /
+`EncodeDirectChange` / `EncodeHyperModeCount`）；每個 setter 都是「先清遮罩再 OR」，
+`EncodeHyperModeCount` 會先 `&= 0xFC`。⇒ 現行版本 `m_cEncodedData` **只有 4 個欄位**
+（`0x80` / `0x40` / `0x20` / `0x03`），bits 4–2 恆為 0。
 
-`_Serialize` / `_Deserialize` 為帶邊界檢查的 POD `memcpy`（`X2UDPPacket.cpp:4`）。
+`m_sEncodedDataFromCannonBallCountAndEtc`（`SERV_9TH_NEW_CHARACTER`，**已啟用**，`ServerDefine.h:4323`）
+由 1 byte 擴充為 **`SHORT`（2 bytes）**，且**不再做位元打包**：
+`EncodeCannonBallCount(SHORT)` 直接 `= 0; |= count;`，`DecodeCannonBallCount()` 直接轉 `int`。
+（舊版是 `count & 0x7F` 左移 1 位，擠在 1 byte 內。）⇒ **TWHK 服務版是完整 2 bytes 整數**，
+不要沿用舊的 7-bit 佈局。
 
-**新架構對映**：保留差分模型，欄位表改成 `SyncField[]` 的描述式定義：
+**新架構對映**：保留差分模型 + baseline 版本號：
 
 ```ts
-type SyncFieldSpec = { bit: number; name: string; kind: 'u8'|'f32'|'i32'; };
+type SyncFieldSpec =
+  | { bit: number; name: string; kind: 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'f32' | 'f16' };
+
+const USER_SYNC_FIELDS: SyncFieldSpec[] = [
+  { bit: 0,  name: 'nowState',            kind: 'u8'  },
+  { bit: 1,  name: 'nowAction',           kind: 'u8'  },
+  { bit: 2,  name: 'stateChangeNum',      kind: 'i8'  },
+  { bit: 3,  name: 'posX',                kind: 'f16' },   // ★ half 位元樣式
+  { bit: 4,  name: 'posY',                kind: 'f32' },
+  { bit: 5,  name: 'posZ',                kind: 'f16' },   // ★ half 位元樣式
+  { bit: 6,  name: 'lastTouchLineIndex',  kind: 'u8'  },
+  { bit: 7,  name: 'nowHp',               kind: 'f32' },   // 遮罩名是 Percent
+  { bit: 8,  name: 'nowMp',               kind: 'f32' },
+  { bit: 9,  name: 'encodedData',         kind: 'i8'  },
+  { bit: 10, name: 'cannonBallEtc',       kind: 'i16' },   // SERV_9TH_NEW_CHARACTER
+  { bit: 11, name: 'randomTableIndex',    kind: 'u16' },   // ★ 狀態同步，非消耗
+  { bit: 12, name: 'hitCount',            kind: 'u8'  },
+  { bit: 13, name: 'hittedCount',         kind: 'u8'  },
+  { bit: 14, name: 'numOfDeBuff',         kind: 'u8'  },
+  { bit: 15, name: 'relativePos',         kind: 'u32' },
+];
 ```
 
-並加入 **baseline 版本號**：伺服器對每個 Actor 維護一份 baseline 快照，
-客戶端以 `ackBaselineSeq` 回報已確認的基準，超出 delta 鏈長度時強制送完整快照（full resync）。
+伺服器對每個 Actor 維護一份 baseline 快照，客戶端以 `ackBaselineSeq` 回報已確認的基準，
+超出 delta 鏈長度時強制送完整快照（full resync）。
+
+TS 端需要自己實作 half 轉換（`Float16Array` 只支援讀寫陣列，不支援「u16 ↔ f32」單值轉換語意）：
+
+```ts
+function halfToFloat(h: number): number { /* 對照 KTDXCommonFunc.h:641-727 的 halfToFloatI */ }
+function floatToHalf(f: number): number { /* 同上，注意 denormal / Inf / NaN 分支 */ }
+```
+
+⚠️ 舊版的 `halfToFloatI` **不是**使用硬體 `_cvtss_sh`，而是手寫位元運算，含 denormal 正規化迴圈
+（`KTDXCommonFunc.h:670-700`）。重寫時若改用硬體轉換，**denormal 區間的結果可能差 1 ULP**；
+若要與舊客戶端 bit-exact 對齊，必須照抄位元演算法。
 
 ### 5.4 UDP 通道
 
@@ -389,6 +524,49 @@ XPT_UNIT_USER_SYNC_PACK_FOR_WEDDING_HALL
 ```
 
 `XPT_UDP_PACKET_PACK` 是「多封包聚合」：把多個小同步封包打包成一個 UDP datagram 以降低封包數。
+實作在 `X2Lib/X2FrameUDPPack.{h,cpp}`（`CX2FrameUDPPack`，**446 行**），細節如下 —— 
+這是一段**很容易在重寫時出錯**的邏輯，請逐條照抄語意：
+
+**緩衝區佈局**（`X2FrameUDPPack.cpp:432-446` 的 `ResetFrameUDPPack`）：
+
+```
+[ XPT_UDP_PACKET_PACK_PREFIX ][ group0 ][ group1 ] … [ groupN ]
+   UidType (4) + DWORD (4)     ↑
+   = 8 bytes，`m_wFrameUDPPackCurOffset` 起始值
+```
+
+每個 **group** = `WORD dataSize` + 負載，負載開頭是 `char ID`。
+* `AddFrameUDPPack(ID, data, size)`：**每個呼叫自成一個 group**（`WORD size` + `ID` + `data`），
+  不與前面的合併。
+* `AddFrameUDPPack_IDPack(ID, data, size)`：**同 ID 連續呼叫會合併進同一個 group** ——
+  負載變成 `ID + UCHAR count + data…`，`count` 上限 **255**（`X2FrameUDPPack.cpp:179`
+  `m_abFrameUDPPack[ m_wFrameUDPPackCurIDOffset + 1 ] < 255`）。
+  這是「一次送多個同類型子封包」的壓縮手段。
+
+**`WORD dataSize` 的最高位元是壓縮旗標**：
+
+```cpp
+*pwSize = ( (WORD) ulDstSize ) | 0x8000;   // 0x8000 = 此 group 內含 raw-deflate
+```
+
+⇒ **讀取端必須先判斷 `dataSize & 0x8000`**，再去掉旗標取長度、用 `uncompress()` 展開。
+這與 `.kom` 一樣是 **zlib**（`compress()` / `uncompress()`），不是 LZMA。
+
+**每次寫入前的空間檢查**：若放不下，會**先把「目前這個 group」就地壓縮**試圖騰出空間
+（`compress()` 到暫存 buffer，只有 `ulDstSize < *pwSize` 才採用，否則 flush）；
+若仍放不下就 `FlushFrameUDPPack()` 廣播一個 datagram 後重開。這個「先壓縮再 flush」的順序是
+**效能關鍵**：小封包常常壓得下來，可以少送一個 datagram。
+
+**MTU 是動態的**：`UpdateUDPMaxSize()`（`:6-18`）呼叫
+`g_pData->GetGameUDP()->EstimateEffectiveMTUSize()`，**不是**固定 `CKTDNUDP_MTU_MAX`（508，`KTDXLIB/KTDNUDP.h:11`）。
+508 只是**陣列上限**（`m_abFrameUDPPack[CKTDNUDP_MTU_MAX]`）。⇒ 重寫時 MTU 必須可探測，
+不可寫死 508；WebRTC 下改由 `getStats()` 的 `currentRoundTripTime`/MTU 推估，
+或直接固定 1,200 bytes（IPv6 安全值）並保留可調。
+
+**廣播對象**：目前程式碼是 `BroadCast( XPT_UDP_PACKET_PACK, … )`（全房廣播，`X2FrameUDPPack.cpp:424`），
+「只送給同步清單內玩家」的版本（`m_vecSyncUserList`）已被註解掉。⇒ 舊版會把每個玩家的同步包
+送給房內所有人（含自己）；重寫時**不要**假設有訂閱裁剪（subscription culling），
+否則某些客戶端行為（例如旁觀者看到的光環）會消失。
 
 **新架構對映**：WebRTC DataChannel（unreliable/unordered）取代 UDP；
 `XPT_UDP_PACKET_PACK` 的聚合概念保留為 `SyncBatch`。若部署環境不支援 P2P，
