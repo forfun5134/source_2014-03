@@ -656,7 +656,29 @@ struct SkillTemplet {
 
 ## 6. 道具資料（`ItemTemplet.xls`）
 
-15 個 sheet，實測：
+> 🚨 **本節的版本警告（輪次 44 新增，閱讀前必看）**
+>
+> 本節以下所有欄位名與維度，都是從 **`ItemTemplet.xls`（8.5 MB、15 sheets、
+> `Item` 3,984×103）** 讀出來的 —— 它是**三個版本中最舊的一份**。
+>
+> 依 §10.2 的判定，**權威版本是 `ItemTemplet.xlsm`（15.1 MB、19 sheets、
+> `Item` 14,928×118）**。兩份的**欄位集合差異極大**，不是「舊版少幾欄」那麼簡單：
+>
+> | 面向 | `ItemTemplet.xls`（103 欄） | `ItemTemplet.xlsm`（118 欄，權威） |
+> |---|---|---|
+> | 兩者共有欄位 | **79** | **79** |
+> | 只在本檔有 | **24** | **39**（含 1 個 `None` 空欄名） |
+> | 裝備分類欄 | `Eqip Type` / `Eqip Type_` / `EQIPTYPE_C` / `Eqip Condition` / `EQIPCONDITION_C` / `Eqip Level` | **`Use Type` / `Use Type_` / `USETYPE_C` / `Use Condition` / `USECONDITION_C` / `Use Level`**（改名，語意從「裝備」泛化為「使用」） |
+> | 屬性抗性 | **有** `ATK_FIRE/ICE/LIGHTNING/EARTH/LIGHT/DARK/UNIVERSAL` + `DEF_*` 共 14 欄 | **沒有**這 14 欄 |
+> | 各角色模型 | 無 | **有** `ELSWORD_MODEL_NAME`、`AISHA_…`、`RENA_…`、`RAVEN_…`、`EVE_…` 與對應 `_XET_NAME` |
+> | `FO_` 手持偏移 | **4 角色 12 欄**（缺 Eve） | **5 角色 15 欄**（含 `FO_Eve_X/Y/Z`） |
+> | 附加部件 | 無 | `ATTACHED_MESH_NAME`、`ATTACHED_PARTICLE_NAME1/2`、`SO_01..SO_09`、`Model Name1`、`Attach FrameName1` |
+>
+> ⇒ **重寫時必須以 `.xlsm` 的 118 欄為準。** 本節保留 `.xls` 的內容是因為它
+> 結構簡單、適合說明概念；**但不要把這裡的欄位名直接當契約**。
+> 兩版的完整差異以 §10.1／§10.2 為準。
+
+15 個 sheet，實測（`ItemTemplet.xls`）：
 
 | Sheet | 列數 | 欄數 | 內容 |
 |---|---|---|---|
@@ -681,58 +703,157 @@ struct SkillTemplet {
 ```
 ID, Name, Description, Description In Shop, Model Name, Texture Change XET Name,
 Anim XET Name, Anim Name, Shop Image, Drop Viewer, Item Type, Item Type_,
-ITEMTYPE_CODE, Fashion, Vested, Can Enchant, Eqip Type, Eqip Type_, EQIPTYPE_CODE,
+ITEMTYPE_C, Fashion, Vested, Can Enchant, Eqip Type, Eqip Type_, EQIPTYPE_C,
 Attach FrameName, FO_Elsword_X, FO_Elsword_Y, FO_Elsword_Z,
 FO_Lena_X, FO_Lena_Y, FO_Lena_Z
 ```
 
-- `ITEMTYPE_CODE` 是產生 Lua 用的字面值（如 `ITEM_TYPE["IT_DEFENCE"]`）。
-- `FO_<角色>_X/Y/Z` 是「手持位置偏移」，每個角色一組（Elsword、Lena(Rena)、Aisha、Raven…）。
+- `ITEMTYPE_C` 是產生 Lua 用的字面值（如 `ITEM_TYPE["IT_DEFENCE"]`）。
+  > ⚠️ **欄名更正（輪次 44）**：舊文寫 `ITEMTYPE_CODE` / `EQIPTYPE_CODE`，
+  > 實測欄名是 **`ITEMTYPE_C` / `EQIPTYPE_C`**（`_C`，不是 `_CODE`）。
+  > §6 開頭引用的 `AttribEnchantItem` 欄位同理：實為 **`ExtraDamageType_C`**。
+  > 本檔全部 9 個「產生 Lua 字面值」的欄位一律以 `_C` 結尾：
+  > `ITEMTYPE_C`、`EQIPTYPE_C`、`PERIODTYPE_C`、`PRICETYPE_C`、`EQIPCONDITION_C`、
+  > `UNITTYPE_C`、`UNITCLASS_C`、`EQIPPOSITION_C`、`ITEMGRADE_C`。
+  > **（`Item` sheet 的 103 欄中，沒有任何欄位名含 `CODE` 字串。）**
+  >
+  > ⚠️ **不要和 `ItemConfig` 的 `CODE` 混淆**：`ItemConfig` 是「橫向堆疊 5 個小表」
+  > （`ITEM_TYPE` / `EQIP_TYPE` / `PERIOD_TYPE` / `SHOP_PRICE_TYPE` / `EQIP_POSITION`，
+  > 每表 3 欄），它的**第 2 列**是**子表頭** `ID, Des, CODE`（重複 5 次）。
+  > 那裡的 `CODE` **是正確的**、而且它是**儲存格內容不是欄名**
+  > （`ItemConfig` 只有 15 個 A–O 欄，沒有真正的欄名列）。
+  > 值形如 `ITEM_TYPE["IT_WEAPON"]`、`EQUIP_TYPE["ET_SKIN"]`、`PERIOD_TYPE["PT_INFINITY"]`、
+  > `SHOP_PRICE_TYPE["SPT_CASH"]`、`EQIP_POSITION["EP_QUICK_SLOT"]`。
+  > ⇒ **`ItemConfig` 用 `CODE`、`Item` 用 `_C`，兩者是不同的東西。**
+- `FO_<角色>_X/Y/Z` 是「手持位置偏移」。**實測只有 4 個角色、共 12 欄**
+  （`Elsword`、`Lena`、`Aisha`、`Raven`，每個都有完整 X/Y/Z）——
+  舊文的「…」容易讓人以為 8 個主角都有；**Ara / Chung / Eve / Add 沒有 `FO_` 欄位**。
 
 `SetItem` 的設計值得注意：**同一個 `SetID` 有多列**，每列的 `NeedPartsNum` 不同（2/4/5 件套），
 即「穿滿 2 件給效果 A、4 件再加效果 B、5 件再加效果 C」。`Option1..9` 是指向 `SpecialAbility` 的 ID。
 
-`AttribEnchantItem`（25 列）：
+> 📐 **實測（輪次 44）**：`SetItem` **57 列 = 1 列表頭 + 56 資料列**；
+> **相異 `SetID` 24 個**，其中 **16 個 `SetID` 有多列**、8 個只有單列。
+> 欄位印章（13 欄）：`SetID, SetName, Description, NeedPartsNum, Option1..Option9`。
+
+`AttribEnchantItem`（25 列，實測 **24 資料列 + 1 表頭**）：
 
 ```
-ExtraDamageType, ExtraDamageType_, ..._CODE, IsForNPC, Rate, Time,
+ExtraDamageType, ExtraDamageType_, ExtraDamageType_C, IsForNPC, Rate, Time,
 FirstDamagePercent, SecondDamagePercent, ThirdDamagePercent,
 FirstSlowPercent, SecondSlowPercent, ThirdSlowPercent,
 StunTime, HPDrainPercent, MPDrain
 ```
 
 ⇒ 附魔類型（Blaze/Frozen/Poison…）的「三段傷害 + 三段減速 + 麻痺 + 吸血 + 吸魔」全部是資料。
-`Rate = 0.05`（5% 觸發率）、`Time = 10`（10 秒）。
+
+> ⚠️ **更正（輪次 44）**：舊文寫「`Rate = 0.05`（5% 觸發率）、`Time = 10`（10 秒）」，
+> 讀起來像全表統一值 —— **不是**。實測 25 列的 `Rate` 是**每列不同**：
+>
+> | `Rate` | 列數 |
+> |---|---|
+> | 0.05 | **5** |
+> | 0.08 | 4 |
+> | 0.30 | 4 |
+> | 0.60 | 4 |
+> | 0.25 | 2 |
+> | 0.50 | 2 |
+> | 0.06 / 0.10 / 0.12 | 各 1 |
+>
+> `Time`：**10.0 → 10 列**、**0.0 → 12 列**、**13.0 → 2 列**。
+> ⇒ **「5% / 10 秒」只是 5 列的巧合值，不能當成附魔系統的預設常數。**
+> 而且 **12 列 `Time = 0`**（不是 10 秒）—— 若重寫時把 `Time` 預設成 10 會直接改變遊戲行為。
 
 ---
 
 ## 7. 任務資料（`QuestTable.xls` / `QuestTable2.xlsx`）
 
-| Sheet | 列數 | 欄數 |
+| Sheet | 列數（xls / xlsx） | 欄數（xls / xlsx） |
 |---|---|---|
-| `메뉴` | — | — |
-| `Quest` | 546（xls）/ 694（xlsx） | 80 / 105 |
-| `SubQuest` | — / 815 | — / 22 |
-| `링크 데이터 테이블` | — | — |
+| `메뉴` | 0 / 1 | 0 / 1 |
+| `Quest` | **546 / 694** | **80 / 105** |
+| `SubQuest` | **730 / 815** | **22 / 22** |
+| `링크 데이터 테이블` | 14,743 / 15,141 | 8 / 13 |
+| `Sheet2` | — / 814 | — / 4 |
 
-`Quest` 前 22 欄：
+> 📐 `QuestTable.xls` **4 個 sheet**；`QuestTable2.xlsx` **5 個 sheet**（多 `Sheet2`）。
+
+`Quest` 前 22 欄（**逐字實測**）：
 
 ```
 ID, Enable Quest, Quest Type, Start NPC Name, End NPC Name, Title, Fair Level,
 Fair Dungeon ID, Quest Repeat, Condition Lv, Condition Unit Type, Condition Unit Class,
-Reward Unit Class, Change Job Type, Condition Item ID, Condition Item Quant,
-SubQuest 1..5, Reward Enable
+Reward Unit Class, Change Job Type, Condition Item ID, Condition Item Quantity,
+SubQuest 1, SubQuest 2, SubQuest 3, SubQuest 4, SubQuest 5, Reward Enable
 ```
 
-`SubQuest`（22 欄）：
+> ⚠️ **欄名更正（輪次 44）**：舊文寫 `Condition Item Quant`，實測是
+> **`Condition Item Quantity`**（完整拼出）。第 23 欄起是 `Reward EXP`、`Reward ED`…
+
+`SubQuest`（22 欄，**逐字實測**）：
 
 ```
-ID, Clear Type, Kill NPC ID Number, Clear Condition Kill, Clear Condition Collect,
-Name, Clear Condition ..., Quest Item Drop Rate, Clear Condition Dungeon...,
-Clear Condition Talk, Clear Condition PVP_..., AutomaticDescription, Description
+ID, Clear Type, Kill NPC ID Number, Clear Condition Kill NPC Quantity,
+Clear Condition Collection Item ID, Name, Clear Condition Collection Item Quantity,
+Quest Item Drop Rate, Clear Condition Dungeon Difficulty,
+Clear Condition Upper Difficulty, Clear Condition Dungeon ID,
+Clear Condition Dungeon Damage, Clear Condition Dungeon Rank,
+Clear Condition Dungeon Clear Time, Clear Condition Dungeon clear count,
+Clear Condition Talk NPC ID, Clear Condition PVP_TYPE, Clear Condition PVP_PLAY,
+Clear Condition PVP_WIN, Clear Condition PVP_KILL, AutomaticDescription, Description
 ```
 
-`Clear Type` 的值：`NPC_TALK`、`NPC_HUNT`、`ITEM_COLLECT`、`DUNGEON_CLEAR`、`PVP_*` 等。
+> 📐 舊文用 `Clear Condition Kill` / `Clear Condition Collect` / `Clear Condition Dungeon...`
+> / `Clear Condition PVP_...` 的縮寫，容易誤以為欄名真的長那樣 —— **上面是全文**。
+> 注意 `Clear Condition Dungeon Clear Time`（大寫 C）與
+> `Clear Condition Dungeon clear count`（小寫 c）**大小寫不一致，是原始檔的樣子**，重寫時不要「順手統一」。
+
+### 7.1 `Clear Type` 的真實值域（實測 11 種，不是「等」）
+
+權威列舉在 `KncWX2Server/Common/X2Data/XSLQuestManager.h:78` 的 `enum SUB_QUEST_TYPE`
+（`SQT_` 前綴，**0–36 連續共 37 個 + `SQT_END` 哨兵 = 38 個名稱**）。
+
+**Excel 實際用到的 11 種**（`QuestTable2.xlsx` `SubQuest` 全 815 列統計）：
+
+| `Clear Type` | 列數 | 對應列舉 |
+|---|---|---|
+| `QUEST_ITEM_COLLECTION` | **210** | `SQT_QUEST_ITEM_COLLECTION = 4` |
+| `ITEM_COLLECTION` | **208** | `SQT_ITEM_COLLECTION = 3` |
+| `NPC_HUNT` | **188** | `SQT_NPC_HUNT = 2` |
+| `DUNGEON_RANK` | **54** | `SQT_DUNGEON_RANK = 6` |
+| `NPC_TALK` | **51** | `SQT_NPC_TALK = 1` |
+| `DUNGEON_CLEAR_COUNT` | **44** | `SQT_DUNGEON_CLEAR_COUNT = 8` |
+| `DUNGEON_TIME` | **24** | `SQT_DUNGEON_TIME = 5` |
+| `DUNGEON_DAMAGE` | **13** | `SQT_DUNGEON_DAMAGE = 7` |
+| `PVP_PLAY` | **12** | `SQT_PVP_PLAY = 9` |
+| `PVP_WIN` | **2** | `SQT_PVP_WIN = 10` |
+| `PVP_KILL` | **1** | `SQT_PVP_KILL = 11` |
+| **合計** | **807** | （815 含表頭 ⇒ 814 資料列；其中 **7 列全空**，807 列有內容且 `Clear Type` 全非空） |
+
+所有 11 個值都能在列舉裡找到同名的 `SQT_` 成員 ⇒ **Excel 與程式碼一致，無拼字錯誤。**
+
+> ⚠️ **更正（輪次 44）**：舊文列了 `DUNGEON_CLEAR`（**不存在**，列舉裡沒有這個名字，
+> 最接近的是 `SQT_DUNGEON_CLEAR_COUNT = 8`），且舊文寫 `ITEM_COLLECT`
+> （實測是 **`ITEM_COLLECTION`**）。
+
+### 7.2 **25 個條件類型從未被任何任務使用**（資料缺口）
+
+`SUB_QUEST_TYPE` 定義 37 個可用的條件（0–36），但 Excel 只用了 **11 個**。
+**其餘 26 個（含 `SQT_NONE`）在整個 `SubQuest` 表裡 0 列**：
+
+`SQT_NONE(0)`、`SQT_WITH_DIF_SERV_USER(12)`、`SQT_ITEM_ENCHANT(13)`、`SQT_ITEM_SOCKET(14)`、
+`SQT_ITEM_ATTRIB(15)`、`SQT_ITEM_RESOLVE(16)`、`SQT_ITEM_EQUIP_DUNGEON_CLEAR(17)`、
+`SQT_USE_SKILL_POINT(18)`、`SQT_FEED_PET(19)`、`SQT_USER_DIE(20)`、`SQT_PVP_NPC_HUNT(21)`、
+`SQT_ITEM_USE(22)`、`SQT_SKILL_USE(23)`、`SQT_VISIT_VILLAGE(24)`、`SQT_VISIT_FIELD(25)`、
+`SQT_VISIT_DUNGEON(26)`、`SQT_FIND_NPC(27)`、`SQT_PVP_PLAY_ARRANGE(28)`、
+`SQT_PVP_TAG_COUNT(29)`、`SQT_HYPER_MODE_USE(30)`、`SQT_CHAR_LEVEL_UP(31)`、
+`SQT_SUITABLE_LEVEL_DUNGEON_CLEAR(32)`、`SQT_PVP_HERO_NPC_KILL(33)`、
+`SQT_PVP_HERO_NPC_PLAY(34)`、`SQT_POINT_COUNT(35)`、`SQT_LEARN_NEW_SKILL(36)`
+
+⇒ **重寫時的含意**：這 26 個條件**有程式碼實作但沒有資料**。
+它們不是「不需要」，而是**台版資料集沒有用到**（可能是其他國別／已下架的活動任務）。
+**不可以因為「沒有資料」就刪掉 enum 值** —— 刪了會讓舊資料集或他國資料無法載入。
+
 ⇒ 任務的「完成條件」是**資料驅動的條件機**，每個子任務一個條件。
 
 `QuestTable.xls` 與 `QuestTable2.xlsx` 的差異：後者多 148 列、25 欄（含 `Sheet2`），是較新版本。

@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 43。
+> 最後更新：輪次 44。
 
 ---
 
@@ -536,6 +536,122 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 # 求值：逐行配 'SI_名 = 值,' 或 'SI_名,'（後者 = 前值+1）
 ```
 
+### 3.1j `05` §6 `ItemTemplet` / §7 `QuestTable` 的輪次 44 覆核
+
+兩個小節的**維度全部正確**，但**欄位名與規格化描述有 6 處錯**，另外發現一個
+**版本錯置**問題（§6 整節引用的是最舊的 `.xls`）。
+
+#### (a) 維度：全部吻合（`xlrd` / `openpyxl` 實測）
+
+| 斷言 | 文件值 | 實測 | 判定 |
+|---|---|---|---|
+| `ItemTemplet.xls` sheet 數 | 15 | **15** | ✅ |
+| `ItemConfig` | 92×15 | **92×15** | ✅ |
+| `Item` | 3,984×103 | **3,984×103** | ✅ |
+| `SpecialAbility` | 1,564×16 | **1,564×16** | ✅ |
+| `SetItem` | 57×13 | **57×13** | ✅ |
+| `SocketItem` | 443×55 | **443×55** | ✅ |
+| `AttribEnchantItem` | 25×15 | **25×15**（24 資料列 + 表頭） | ✅ |
+| `QuestTable.xls` | `Quest` 546×80 / `SubQuest` 730×22 | **546×80 / 730×22** | ✅ |
+| `QuestTable2.xlsx` | `Quest` 694×105 / `SubQuest` 815×22 | **694×105 / 815×22** | ✅ |
+
+#### (b) 欄位名錯誤（6 處，已全部修正）
+
+| 位置 | 舊寫法 | **實測** |
+|---|---|---|
+| `05` §6 `Item` 欄位 | `ITEMTYPE_CODE` | **`ITEMTYPE_C`** |
+| `05` §6 `Item` 欄位 | `EQIPTYPE_CODE` | **`EQIPTYPE_C`** |
+| `05` §6 `AttribEnchantItem` | `..._CODE` | **`ExtraDamageType_C`** |
+| `05` §6 `FO_` 說明 | 「Elsword、Lena、Aisha、Raven…」（暗示更多） | **恰好 4 角色 12 欄，`.xls` 沒有 Eve** |
+| `05` §7 `Quest` 欄位 | `Condition Item Quant` | **`Condition Item Quantity`** |
+| `05` §7 `SubQuest` 欄位 | `Kill NPC ID Number` 之後縮寫成 `Clear Condition Kill` 等 | 實為 `Clear Condition Kill NPC Quantity` 等全名（22 欄已逐字列出） |
+
+⇒ 規律：本檔「產生 Lua 字面值」的欄位**一律 `_C` 結尾**（9 個），
+`Item` sheet 103 欄中**沒有任何欄名含 `CODE`**。
+
+> ⚠️ **一個容易反向誤判的陷阱**：`ItemConfig` sheet 的第 2 列**確實**是
+> `ID, Des, CODE`（重複 5 次）—— 但那是**儲存格內容（子表頭）不是欄名**，
+> 而且**是正確的**。若只 grep `CODE` 就說「全檔沒有 CODE」會誤刪這個事實。
+> 兩者要分開陳述：**`ItemConfig` 用 `CODE`、`Item` 用 `_C`。**
+
+#### (c) `Clear Type` 值域：舊文列的 `DUNGEON_CLEAR` **不存在**
+
+`QuestTable2.xlsx` `SubQuest` 全 815 列統計（含表頭 ⇒ 814 資料列，其中 7 列全空），
+807 列有內容且 `Clear Type` 全非空，實際只有 **11 種**：
+
+| 值 | 列數 | 列舉 |
+|---|---|---|
+| `QUEST_ITEM_COLLECTION` | 210 | `SQT_QUEST_ITEM_COLLECTION = 4` |
+| `ITEM_COLLECTION` | 208 | `SQT_ITEM_COLLECTION = 3` |
+| `NPC_HUNT` | 188 | `SQT_NPC_HUNT = 2` |
+| `DUNGEON_RANK` | 54 | `SQT_DUNGEON_RANK = 6` |
+| `NPC_TALK` | 51 | `SQT_NPC_TALK = 1` |
+| `DUNGEON_CLEAR_COUNT` | 44 | `SQT_DUNGEON_CLEAR_COUNT = 8` |
+| `DUNGEON_TIME` | 24 | `SQT_DUNGEON_TIME = 5` |
+| `DUNGEON_DAMAGE` | 13 | `SQT_DUNGEON_DAMAGE = 7` |
+| `PVP_PLAY` | 12 | `SQT_PVP_PLAY = 9` |
+| `PVP_WIN` | 2 | `SQT_PVP_WIN = 10` |
+| `PVP_KILL` | 1 | `SQT_PVP_KILL = 11` |
+
+* 舊文的 `DUNGEON_CLEAR` **在 `SUB_QUEST_TYPE` 裡不存在**（最接近者為 `SQT_DUNGEON_CLEAR_COUNT`）。
+* 舊文的 `ITEM_COLLECT` 實為 **`ITEM_COLLECTION`**。
+* **11 個值全部能在列舉找到同名 `SQT_` 成員 ⇒ Excel 與程式碼無拼字漂移。**
+
+#### (d) `SUB_QUEST_TYPE` 有 38 個名稱，Excel 只用 11 個
+
+`KncWX2Server/Common/X2Data/XSLQuestManager.h:78` 的 `enum SUB_QUEST_TYPE`：
+
+* **37 個實際條件（`SQT_NONE = 0` … `SQT_LEARN_NEW_SKILL = 36`，連續無跳號）+ `SQT_END` 哨兵 = 38 個名稱**
+* Excel 只用到其中 **11 個** ⇒ **26 個（含 `SQT_NONE`）在資料中 0 列**
+
+⇒ **重寫含意**：這 26 個是「**有程式碼、無資料**」。不可以因為「沒有資料」就刪 enum 值
+（會讓他國資料集或舊存檔無法載入）。這是本輪**新發現的資料缺口**，舊文完全沒提。
+
+#### (e) `Rate = 0.05` / `Time = 10` 是「看起來像常數的巧合值」
+
+`05` §6 舊文：「`Rate = 0.05`（5% 觸發率）、`Time = 10`（10 秒）」—— 讀起來像全表統一值。實測 25 列：
+
+| `Rate` | 列數 | | `Time` | 列數 |
+|---|---|---|---|---|
+| 0.05 | **5** | | 10.0 | **10** |
+| 0.08 | 4 | | 0.0 | **12** |
+| 0.30 | 4 | | 13.0 | 2 |
+| 0.60 | 4 | | | |
+| 0.25 | 2 | | | |
+| 0.50 | 2 | | | |
+| 0.06 / 0.10 / 0.12 | 各 1 | | | |
+
+⇒ **「5% / 10 秒」只涵蓋 5 列**，且 **12 列是 `Time = 0`**。若重寫時把 `Time` 預設成 10，
+會直接改變這 12 列的行為 ⇒ 這是**會造成行為回歸的誤讀**，不只是數字不精確。
+
+#### (f) 版本錯置：§6 整節引用的是**最舊**的 `ItemTemplet.xls`
+
+依 `05` §10.2，權威版本是 **`ItemTemplet.xlsm`（19 sheets、`Item` 14,928×118）**，
+但 §6 的欄位契約全部來自 **`.xls`（15 sheets、3,984×103）**。兩者差異**遠大於「少 15 欄」**：
+
+| 面向 | `.xls`(103) | `.xlsm`(118, 權威) |
+|---|---|---|
+| 共有欄位 | **79** | **79** |
+| 獨有欄位 | **24** | **39**（含 1 個空欄名 `None`） |
+| 裝備分類欄 | `Eqip Type` / `EQIPTYPE_C` / `EQIPCONDITION_C` / `Eqip Level` | **`Use Type` / `USETYPE_C` / `USECONDITION_C` / `Use Level`**（語意從「裝備」泛化為「使用」） |
+| 屬性抗性 | **有** `ATK_FIRE/ICE/LIGHTNING/EARTH/LIGHT/DARK/UNIVERSAL` + `DEF_*`（14 欄） | **沒有** |
+| 各角色模型 | 無 | `ELSWORD_MODEL_NAME` / `AISHA_…` / `RENA_…` / `RAVEN_…` / `EVE_…` + `_XET_NAME` |
+| `FO_` 手持偏移 | **4 角色 12 欄**（無 Eve） | **5 角色 15 欄**（含 `FO_Eve_X/Y/Z`） |
+| 附加部件 | 無 | `ATTACHED_MESH_NAME`、`ATTACHED_PARTICLE_NAME1/2`、`SO_01..SO_09`、`Model Name1`、`Attach FrameName1` |
+
+⇒ 已在 `05` §6 開頭加上「版本警告」方塊，明示**重寫時以 `.xlsm` 118 欄為準**。
+這不是數字錯誤，是**引用來源選錯**（舊文沒說它用的是哪一版）⇒ 列為 A 級。
+
+#### (g) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| `ItemConfig` 92×15，5 個小表 × 3 欄 = 15 | ✅ 欄數吻合 |
+| `ItemConfig` 值域 ↔ `Item` 的 `_C` 欄位 | ✅ 值形如 `ITEM_TYPE["IT_DEFENCE"]`，與 `ItemConfig` 的 `CODE` 欄字面值同構 |
+| `SubQuest` 11 個 `Clear Type` ↔ `SUB_QUEST_TYPE` 38 名稱 | ✅ 11/11 命中，0 個孤兒 |
+| `SetItem` 57 列 ↔ 56 資料列 / 24 相異 `SetID` / 16 個多列 | ✅ 內部自洽 |
+| `QuestTable.xls` 4 sheets ↔ `QuestTable2.xlsx` 5 sheets（多 `Sheet2`） | ✅ 與 §10.1 一致 |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -712,7 +828,7 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 51 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 58 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -767,6 +883,13 @@ gcc -E -P -x c -DADDED_RELATIONSHIP_SYSTEM -DARA_CHANGE_CLASS_FIRST \
 | 49 | `06` §3.8.1 | `SKILL_ID` NEW 名稱數 | **490** | **521（客）/ 576（服）** | `gcc -E` 求值（見 §3.1i） | 漏 `#else` 後共用尾段 86 名 |
 | 50 | `06` §3.8.1 | `SKILL_ID` OLD 名稱數 | **557** | **356（客）/ 417（服）** | 同上 | 舊值把兩分支全算進去 |
 | 51 | `06` §3.8.1 | 「309 名數值不同」 | **309** | **204（客）/ 202（服）** | 同上 | 309 是假想口徑，不可用 |
+| 52 | `05` §6 | `Item` 欄名 `ITEMTYPE_CODE` / `EQIPTYPE_CODE` | **`ITEMTYPE_C` / `EQIPTYPE_C`** | `xlrd` 讀表頭 | 全檔 9 個 `_C` 欄位，無 `CODE` |
+| 53 | `05` §6 | `FO_` 「Elsword、Lena、Aisha、Raven…」 | **恰好 4 角色 12 欄**（無 Eve） | 同上 | `.xlsm` 才有 5 角色 15 欄 |
+| 54 | `05` §6 | `AttribEnchantItem` 欄名 `..._CODE` | **`ExtraDamageType_C`** | 同上 | |
+| 55 | `05` §6 | 「`Rate = 0.05`、`Time = 10`」當統一值 | **`Rate` 9 種值；`Time` 0/10/13，其中 12 列為 0** | `xlrd` 全欄計數 | 會造成行為回歸的誤讀 |
+| 56 | `05` §6 | 整節引用最舊的 `ItemTemplet.xls`（103 欄） | 權威為 **`.xlsm` 118 欄**；共有僅 79 欄 | 兩版表頭 diff | 版本錯置，已加版本警告 |
+| 57 | `05` §7 | `Condition Item Quant` | **`Condition Item Quantity`** | `xlrd` 讀表頭 | |
+| 58 | `05` §7 | `Clear Type` 含 **`DUNGEON_CLEAR`** | **該值不存在**；實為 11 種且無此名 | 815 列全量統計 + 列舉比對 | 另 `ITEM_COLLECT` 實為 `ITEM_COLLECTION` |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
