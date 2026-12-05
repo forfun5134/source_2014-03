@@ -126,21 +126,24 @@ def main():
                 if kind == 'endif':
                     if stack:
                         stack.pop()
-                elif kind == 'else':
-                    # ⚠️ bug 修正（R28）：原本寫 `not act`，但 act 已乘入父層狀態，
-                    # 直接取反會把「父層也是死」的情況錯誤翻成「活」。
-                    # 正確做法：取反的是「本層自己的條件」，再與父層 AND。
+                elif kind in ('else', 'elif'):
+                    # ⚠️ R28 修正：`#else` / `#elif` 的正確語意是
+                    #   「本層為活」iff 父層為活 AND 同一鏈中**前面所有分支皆不成立**
+                    # 原實作寫 `not act`，但 act 已乘入父層狀態，
+                    # 父層關閉時 `not act` 會變成 True ⇒ 整段被誤判為活。
+                    # 正確做法：把「本層自己的條件」記在 stack 的 k/e 上，
+                    # 用 self_ok 判斷，再與父層 AND。
                     if stack:
-                        act, k, e = stack.pop()
+                        _act, k, e = stack.pop()
                         parent = all(a for a, _, _ in stack)
-                        own = eval_cond(k if k != 'else' else 'ifdef', e, defined)
-                        stack.append((parent and not own, k, e))
-                elif kind == 'elif':
-                    if stack:
-                        act, k, e = stack.pop()
-                        cond = eval_cond('if', expr, defined)
-                        parent = all(a for a, _, _ in stack)
-                        stack.append((parent and cond and not act, 'if', expr))
+                        self_ok = eval_cond(k, e, defined) if k in ('ifdef', 'ifndef', 'if') else True
+                        if kind == 'else':
+                            new_ok = parent and not self_ok
+                            stack.append((new_ok, k, e))
+                        else:
+                            cond = eval_cond('if', expr, defined)
+                            new_ok = parent and (not self_ok) and cond
+                            stack.append((new_ok, 'if', expr))
                 else:
                     parent = all(a for a, _, _ in stack)
                     stack.append((parent and eval_cond(kind, expr, defined), kind, expr))

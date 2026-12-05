@@ -37,6 +37,12 @@
 | `HShield/`、`XTRAP/`、`IGA/`、`Steamworks/`、`NexonModule/` | — | 反作弊 / 平台 SDK（重寫時全數移除或替換） |
 | 29 個專案 | `X2Project_2010.sln` | 見 §6 |
 
+> ⚠️ **輪次 29 提醒：repo 內有 687 個 `.svn/` 目錄、1,780 個中繼檔**（`entries`／`all-wcprops`／
+> `dir-prop-base`），全部被 git 追蹤。這些目錄內**沒有任何 `.cpp` / `.h` / `.lua`**，
+> 因此上表的行數與檔案數**不受影響**；但任何「掃描全 repo 檔案」的工具都必須先排除它們
+> （`entries` 是舊檔名清單，177 個檔提到 `.cpp`）。
+> 統一入口：`tools/_repo_walk.py`（實測與 `find` 排除 `.svn` 後完全一致，12,855 檔）。
+
 原始碼規模結論：**X2Lib + KTDXLIB + KncWX2Server/Common + GameServer 合計約 180 萬行**，
 其中絕大部分是 2003–2014 年的樣板（template）、`#ifdef` 變體與複製貼上的 UI 程式碼。
 真正的「規格密度」集中在少數檔案：`Serializer/*`、`Event.*`、`CommonPacket.h`、`EventID_*.h`、`KTDXApp`、`kom.cpp`、`XSL*`。

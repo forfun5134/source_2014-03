@@ -38,6 +38,7 @@
 | `tools/audit_serv_flags.py` | `SERV_*` 巨集的九種計數口徑（證明 742 無口徑支撐） | `00` §3（輪次 26 新增） |
 | `tools/audit_event_scale.py` | EventID 槽 vs `DECL_PACKET` 封包實作兩個集合 | `00` §8（輪次 26 新增） |
 | `tools/audit_asset_counts.py` | `.lua` / `.kom` 計數與互斥分割斷言 | `04` §7（輪次 25 新增） |
+| `tools/_repo_walk.py` | 共用走訪器，統一排除 `.git/.svn/__pycache__/.vs` 等 | §1.1（輪次 29 新增） |
 | `tools/expand_performer_id.py` | `ePerformerID` 全部 84+1 個 `PI_*` 的實際值與 `SC_`/`PC_`/`ST_` 拆解 | `07` §5.3 |
 | `tools/audit_server_routing.py` | **4 種出口 × 5 種分派函式 × 5 種巨集語法 × include 展開**的完整路由表 | `07` §5A |
 | `tools/audit_server_routing.py --mentions` | 「無路徑訊息」在 EventID 之外是否還有殘留程式碼（**約 4.5 分鐘**） | `03` §8.1.6 |
@@ -74,6 +75,51 @@ python3 tools/audit_damage_enums.py               # <1 秒
 ⚠️ 這些工具都**寫死了 TWHK profile**
 （`ServerDefine.h` + `ServerDefine_Global.h` + `ServerDefine_TWHK.h`）。
 換國別要改工具內的 `files` 清單。
+
+換國別要改工具內的 `files` 清單。
+
+### 1.1 ⚠️ repo 內有 1,780 個版本控制中繼檔（輪次 29 實測）
+
+repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤）：
+
+| 檔名 | 數量 |
+|---|---|
+| `entries` | 687 |
+| `all-wcprops` | 687 |
+| `dir-prop-base` | 406 |
+| **合計** | **1,780** |
+
+**目前未污染任何已發表的數字**（已逐一驗證）：
+
+| 檢查 | 結果 |
+|---|---|
+| `.svn/` 內是否有 `.cpp` / `.h` | **0 個** |
+| `.svn/` 內是否有 `.lua` | **0 個** |
+| `entries` 內的 `SERV_*` `#define` | **0 筆**（對 `audit_serv_flags.py` 無影響） |
+| 排除前後 `.lua` 計數 | 719 = 719（不變） |
+
+**但 `entries` 是舊檔名清單**，其中 177 個檔提到 `.cpp`。任何「掃描所有檔案」的工具
+（不按副檔名過濾）都可能誤收，這是**尚未爆的雷**。
+
+⇒ 對策：新增 `tools/_repo_walk.py`，統一排除
+`.git / .svn / __pycache__ / .vs / .mypy_cache / .pytest_cache`。
+實測 `walk_files()` 與
+`find . -type f -not -path './.git/*' -not -path '*/.svn/*'` 完全一致（**12,855**）。
+新工具一律用此模組走訪。
+
+另有兩件相關事實：
+- 全 repo 檔案數（實測，逐層排除）：
+
+  | 口徑 | 檔案數 |
+  |---|---|
+  | 含 `.git` 以外全部（含 `.svn`、含 `__pycache__`） | 14,637 |
+  | 排除 `.svn/` | 12,857 |
+  | 再排除 `__pycache__/`（`_repo_walk.py` 的口徑） | **12,855** |
+
+  **沒有任何章節以檔案總數為分母**，所以這個數字從未進入任何推論。
+  （輪次 26 曾寫「14,631」，是未排除 `__pycache__` 前的舊值，已更正。）
+- `expand_eventid.pyc` 曾被誤追蹤（已於輪次 28 清出），`.gitignore` 已補
+  `__pycache__/` 與 `*.pyc`。
 
 ---
 
