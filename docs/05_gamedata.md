@@ -192,27 +192,51 @@ fputc( 0xEF, destFile ); fputc( 0xBB, destFile ); fputc( 0xBF, destFile );  // U
 > 2. 若只讀 `ServerResource/`，會缺最關鍵的 `Item.lua`（道具主表）與 `SkillData.lua`（技能主表）。
 > 3. **本次規格無法列出這 36 個檔案的內容**（資產庫需另取得），只列出檔名與職責。
 
-**36 個「從客戶端載入」的清單**（實測）：
+**36 個「從客戶端載入」的精確清單**（輪次 42 全量重算）：
 
 ```
 AccountQuest.lua            AccountQuestDate.lua        AttribEnchantRequire.lua
 BattleFieldData.lua         BattleFieldNpcDropTable.lua BattleFieldStaticDropTable.lua
-BuffTemplet.lua             CharacterStatTable.lua      CoboEventData.lua
-CoolTimeGroupItem.lua       DLG_Map_Enum.lua            DungeonData.lua
-DungeonEnum.lua             Enum.lua                    EventData.lua
-EventMonsterData.lua        ExpTable.lua                FieldQuest.lua
-FieldSubQuest.lua           GuildData.lua               Item.lua
-ItemConvertTable.lua        ItemExchangeTable.lua       ItemTrans.lua
-ManufactureItem.lua         MapVillage.lua              NPCStat.lua
-NPCTemplet.lua              NewSkillTemplet.lua         NewSkillTempletVer2.lua
-OptionItemData.lua          PVPResultTable.lua          PackageItemData.lua
-PetTemplet.lua              RewardTable.lua             RidingPetTemplet.lua
-SetItem.lua                 ShopItem.lua                SkillData.lua
-SocketGroupDataForCashAvatar.lua  SpiritTable.lua       StringFilter.lua
-SubTitleMission.lua         TitleMission.lua            TitleTable.lua
-TrainingCenterTemplet.lua   UnitTemplet.lua             WeddingItemData.lua
-WishListNoItem.lua
+BuffTemplet.lua             CoboEventData.lua           CoolTimeGroupItem.lua
+DungeonData.lua             EventData.lua               EventMonsterData.lua
+ExpTable.lua                FieldQuest.lua              FieldSubQuest.lua
+GuildData.lua               Item.lua                    ItemConvertTable.lua
+ItemExchangeTable.lua       ItemTrans.lua               ManufactureItem.lua
+NewSkillTempletVer2.lua     OptionItemData.lua          PetTemplet.lua
+RewardTable.lua             RidingPetTemplet.lua        SetItem.lua
+ShopItem.lua                SkillData.lua               SocketGroupDataForCashAvatar.lua
+StringFilter.lua            SubTitleMission.lua         TitleMission.lua
+TitleTable.lua              WeddingItemData.lua         WishListNoItem.lua
 ```
+
+> 🔧 **輪次 42 勘誤：這份清單原本列了 49 個，多了 13 個。**
+> 多出來的 13 個是
+> `CharacterStatTable.lua`、`DLG_Map_Enum.lua`、`DungeonEnum.lua`、`Enum.lua`、
+> `MapVillage.lua`、`NPCStat.lua`、`NPCTemplet.lua`、`NewSkillTemplet.lua`、
+> `PVPResultTable.lua`、`PackageItemData.lua`、`SpiritTable.lua`、
+> `TrainingCenterTemplet.lua`、`UnitTemplet.lua`。
+>
+> 它們**確實也不在** `ServerResource/` 頂層，但**不在 `RegScriptName` 清單裡**
+> —— 它們走的是另一條路徑：`LoadingTimer` + `strFile = "X.lua"` + `GetPullPath()`。
+> 例：`UnitTemplet.lua` 在 `GameServer/GSSimLayer.cpp:538-540`、
+> `NPCStat.lua` / `NPCTemplet.lua` 在 `CenterServer/CnSimLayer.cpp:380-403`。
+>
+> ⇒ **「36 個」嚴格定義 = 「`RegScriptName` 有註冊、但 `ServerResource/` 頂層沒有」。**
+> 用 `wc -l` 數清單會得到 49，但正確是 36 —— 因為舊清單把兩類混在一起了。
+
+**精確的三個集合**（`tools/` 可重現的口徑）：
+
+| 集合 | 數量 | 定義 |
+|---|---|---|
+| A. `RegScriptName` 去重 | **100** | 伺服器程式碼裡註冊的 Lua 名 |
+| B. `ServerResource/*.lua`（頂層） | **75** | 實體檔案 |
+| A ∩ B | **64** | 兩邊都有 |
+| A − B（**從客戶端取**） | **36** | 本節上表 |
+| B − A（**非 `RegScriptName` 路徑**） | **11** | 見下節 |
+| 所有字串引用的 `.lua` | **151** | 含語系變體 `Item_DE.lua` 等 |
+| 字串引用但 A、B 都沒有 | **41** | 純語系變體／客戶端專屬 |
+
+⇒ 交叉驗算：`64 + 36 = 100` ✅、`64 + 11 = 75` ✅。
 
 （另有 `Item_DE/EN/ES/FR/IT/PL/TR.lua`、`ItemTrans_*.lua`、`StringFilter_*.lua`、
 `PvpNpcData_*.lua` 等**語系變體**，由 `SERV_UNITED_SERVER_EU` 的 `GetStrItemLuaName()` 動態選擇。）
@@ -228,6 +252,12 @@ WishListNoItem.lua
 
 ⇒ **「這 75 個 `.lua` 會載入」比「100 個註冊名」更接近真相**：
 `ServerResource/` 的 75 個 + 從客戶端取 36 個 = **111 個載入的資料檔**（含 11 個非 `RegScriptName` 路徑的）。
+
+> ✅ **輪次 42 覆核：11 個的清單完全正確**（`B − A` 實測就是這 11 個，
+> 一個不多一個不少）。`75 + 36 = 111` 的算式也成立，
+> 但要注意 **75 與 36 沒有交集**（交集是 64，那是「已註冊且實體在」的部分），
+> 所以 111 = 75（實體）+ 36（缺的）= 111 個「會嘗試載入」的檔名。
+> 進一步：`A ∪ B = 100 + 75 − 64 = 111` ✅ 兩條路徑得到同一個答案。
 
 ---
 

@@ -3,7 +3,7 @@
 > **這份文件存在的唯一目的**：讓後續接手的人知道**每個數字可以信任到什麼程度**。
 > 前面的 11 卷是「規格」，本卷是「規格的證據等級」。
 >
-> 最後更新：輪次 15。
+> 最後更新：輪次 41。
 
 ---
 
@@ -27,7 +27,7 @@
 
 | 工具 | 產出 | 對應章節 |
 |---|---|---|
-| `tools/expand_eventid.py` | 3,384 個 EventID 的實際數值（含 include 插入位置與別名） | `03` §1.2.2 |
+| `tools/expand_eventid.py` | **3,386** 個 EventID 的實際數值（含 include 插入位置與別名）。⚠️ 輪次 40 修過 regex bug，舊值 3,384 少 2 | `03` §1.2.2 |
 | `tools/count_packets.py` | `DECL_PACKET`/`DECL_DATA` 的活/死分佈 | `03` §8.1.5 |
 | `tools/audit_event_coverage.py` | EventID × struct × handler × `_CASE` 改綁的四向對照 | `03` §8.1.5 |
 | `tools/audit_message_paths.py` | **4 條路徑**的聯集分類（含客戶端 `Handler_`），判別真死訊息 | `03` §8.1.6 |
@@ -416,6 +416,34 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 
 ⇒ 三條路徑互不依賴，都指向同一組數字。
 
+### 3.1h `05` 資料表清單的輪次 42 覆核
+
+| 斷言 | 舊值 | **實測** | 等級 | 判定 |
+|---|---|---|---|---|
+| `05` §2 `RegScriptName` 去重 | 100 | **100** | — | ✅ |
+| `05` §2 `ServerResource/*.lua` | 75 | **75** | — | ✅ |
+| 其中兩者都有 | 64 | **64** | — | ✅ |
+| **「從客戶端載入」的清單長度** | **49**（表格寫「36 個」） | **36** | **A ↑** | ❌ **清單多列 13 個** |
+| 「非 `RegScriptName` 路徑」11 個 | 11 | **11**（逐項比對） | — | ✅ 一個不差 |
+| `75 + 36 = 111` 個載入資料檔 | 111 | **111** | — | ✅ 且 `A ∪ B = 100+75−64 = 111` 交叉吻合 |
+| `05` §9 `DropTable.lua` 行數 | 34,123 | **34,123** | — | ✅ |
+| `05` §10 Excel 維度 | 92 項 | **92/92 全符** | — | ✅ |
+
+#### 被誤列的 13 個（不在 `RegScriptName`，走 `LoadingTimer` 路徑）
+
+`CharacterStatTable.lua`、`DLG_Map_Enum.lua`、`DungeonEnum.lua`、`Enum.lua`、
+`MapVillage.lua`、`NPCStat.lua`、`NPCTemplet.lua`、`NewSkillTemplet.lua`、
+`PVPResultTable.lua`、`PackageItemData.lua`、`SpiritTable.lua`、
+`TrainingCenterTemplet.lua`、`UnitTemplet.lua`
+
+它們確實也不在 `ServerResource/` 頂層，但**不是 `RegScriptName` 註冊的**
+—— 例如 `UnitTemplet.lua` 在 `GameServer/GSSimLayer.cpp:538-540`、
+`NPCStat.lua` / `NPCTemplet.lua` 在 `CenterServer/CnSimLayer.cpp:380-403`，
+都是 `LoadingTimer lt(L"X.lua")` + `strFile = "X.lua"` + `kAutoPath.GetPullPath()`。
+
+⇒ **「36 個」的嚴格定義是「`RegScriptName` 有、`ServerResource/` 頂層沒有」。**
+把「檔案不在 repo 的」全部混進來就會得到 49。
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -592,7 +620,7 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 47 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 48 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -643,6 +671,7 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | 45 | `03` §1.2 | `EventID_Server.h` 條目 | **1,735** | **2,061** | 同上 | 同上 |
 | 46 | `03` §1.2.2 | `EGS_CLIENT_EVENT_ID_END` | 1,322 | **1,324** | 同上 | |
 | 47 | `03` §8.3 | `//_ENUM` 數 | **164** | **172 行 / 170 相異 / 61 真死** | `expand_eventid.py` | 三個都可重現，164 不行 |
+| 48 | `05` §2 | 「36 個從客戶端載入」的清單 | 實列 **49 個** | **36 個** | `RegScriptName` 全量比對 | 多列的 13 個走 `LoadingTimer` 路徑 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
