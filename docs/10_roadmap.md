@@ -13,7 +13,7 @@
 | 目標規模 | 約 **65,000 行** TS（伺服器）+ **25,000 行** TS/WGSL（客戶端） |
 | 資產 | 173 個 `.kom`、**3.01 GB** |
 | 資料表 | 100 個 Lua + 216 個 SQL table + 395 個 SP |
-| 協定 | **3,384 個 EventID** 槽（真實訊息 ID 3,381）、785 個客戶端封包 |
+| 協定 | **3,384 個 EventID** 槽（真實訊息 ID 3,381）、785 支客戶端序列化實作 |
 | 預估工期 | **24 週**（4 人）；**40 週**（2 人） |
 | 第一個可玩里程碑 | **第 8 週**（在魯本村莊走動） |
 
@@ -49,7 +49,7 @@ Phase 6  上線與維運（4 週）
 | 0.4 | `.ess` 讀取器 | `packages/assets/ess.ts` | `X2Viewer/General.ess` 的 4,774 條、index 連續 |
 | 0.5 | KOM 索引工具 | `tools/kom-index.ts` | 產生 3 GB 全資產的查詢 JSON |
 | 0.6 | 序號/EventID 產生器 | `tools/gen-eventid.ts` | 產生 3,384 個常數，數值與 C++ 一致 |
-| 0.7 | 封包結構產生器 | `tools/gen-packets.ts` | 785 個封包的 TS 型別 |
+| 0.7 | 封包結構產生器 | `tools/gen-packets.ts` | 785 支序列化實作的 TS 型別 |
 | 0.8 | 隨機數表移植 | `packages/game/rng.ts` | 32,000 個值與 C++ 逐一相同 |
 | 0.9 | DES 實作 | `packages/crypto/des.ts` | FIPS 81 測試向量通過 |
 | 0.10 | 序列化器 | `packages/protocol/serialize.ts` | 與 C++ 的 `KSerializer` 位元組相同 |
@@ -109,7 +109,7 @@ $ bun run tools/verify-phase0.ts
 ✓ KOM reader: data042.kom → 11 members, all checksums OK
 ✓ ESS reader: 4774 entries, indices contiguous
 ✓ EventID: 3383 slots, matches C++ enum simulation
-✓ Packets: 785 client + 919 server + 320 common
+✓ Packets: 785 client + 919 server + 320 common（SERIALIZE_DEFINE_PUT 支數）
 ✓ RNG: 32000 values identical
 ✓ DES: FIPS 81 vectors pass
 ✓ Serializer: 20 golden vectors identical
@@ -623,7 +623,7 @@ test('sim loop 1000 actors under 1ms', () => {
 | # | 風險 | 機率 | 影響 | 對策 |
 |---|---|---|---|---|
 | 1 | **卡通著色參數無法還原** | 中 | 高（視覺差異） | 逐模型截圖比對；接受 95% 相似 |
-| 2 | **封包語意不明**（785 個） | 高 | 高 | 先做「能玩」的 100 個；其餘按需 |
+| 2 | **封包語意不明**（785 支） | 高 | 高 | 先做「能玩」的 100 個；其餘按需 |
 | 3 | **任務條件機太複雜**（815 個子任務） | 中 | 中 | 先支援 6 種 `Clear Type`，其餘 stubs |
 | 4 | **KOM 3 GB 載入慢** | 中 | 中 | Range + 索引 + Lazy（已設計） |
 | 5 | **舊客戶端無法連新伺服器** | 中 | 高 | `compat-gateway`；若失敗則放棄舊客端 |
@@ -766,7 +766,7 @@ test('data042.kom header', async () => {
 | **把 C++ 編成 WASM** | 依賴 DX9/Win32；成本 > 重寫 |
 | **在瀏覽器跑 Lua** | 資料已預轉；行為已翻譯 |
 | **保留 892 個 `#ifdef` 的語意** | 只保留 TWHK SERVICE 的展開結果 |
-| **一次實作所有 785 個封包** | 先做能玩的 100 個 |
+| **一次實作所有 785 支序列化** | 先做能玩的 100 個 |
 | **追求像素級 UI 一致** | 保持邏輯佈局即可 |
 | **先做 PvP** | 最難、最不影響「能玩」 |
 | **跳過 Phase 0** | 後面的所有 bug 都會指向格式問題 |
@@ -807,9 +807,12 @@ test('data042.kom header', async () => {
 | `MAX_PACKET_SIZE` | 32768 | `02_protocol.md` |
 | `MAX_FRAME_NUM` | 255（KSM 骨架節點上限） | `09_webgpu_client.md` §5.2 |
 | EventID 槽總數 | **3,384**（真實訊息 ID 3,381） | `03_packets.md` §1.2.2 |
-| 客戶端封包 | 785（728 `EGS_*`） | `03_packets.md` |
-| 伺服器封包 | 919 | `03_packets.md` |
-| `DECL_DATA` | 286 | `03_packets.md` |
+| 客戶端封包 | 785（`SERIALIZE_DEFINE_PUT` 支數，**非** `DECL_PACKET` 數） | `03_packets.md` §8.4 |
+| 伺服器封包 | 919（同上口徑） | `03_packets.md` §8.4 |
+| 共用封包 | 320（同上口徑） | `03_packets.md` §8.4 |
+| 三檔序列化實作合計 | **2,024**（785 + 320 + 919） | 輪次 34 實測 |
+| `DECL_PACKET`（6 標頭，活） | **1,688**（另有死 402） | `03_packets.md` §8.1.5 |
+| `DECL_DATA`（6 標頭，活） | **259**（另有死 54；全 repo 369） | `03_packets.md` §8.1.5 |
 | KOM `HEADEROFFSET` | 72 | `04_assets.md` |
 | KOM magic 長度 | 52 bytes | `04_assets.md` |
 | `MATRIX_PALETTE_SIZE_DEFAULT` | 20 | `04_assets.md` |

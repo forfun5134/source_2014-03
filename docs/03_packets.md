@@ -801,7 +801,7 @@ export const NetErrorMessages: Record<Locale, string[]> = { /* 由 6 份字串�
 | 其中「幽靈包」（有 ID 無 struct） | **245** | 保留空槽 + 標記「已知無效」 |
 | 序列化 schema 總量 | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`；見 §8.1.5） | 1,947 個 schema |
 | `typedef` 別名訊息 | **417**（指向 192 種型別，`KPacketOK` 佔 142） | 共用 schema + 別名表 |
-| `DECL_DATA` 純巢狀結構 | **286** | 共用 schema |
+| `DECL_DATA` 純巢狀結構 | **286**（輪次 34 覆核：全 repo **369**、6 標頭 313、活 259；286 是哪個口徑**無法重現**，降為 B 級） | 共用 schema |
 | `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（≈ 4,806 個 Put/Get 函式） | 由 schema 自動產生 |
 | Stored procedure 呼叫點 | 1,194 | 對應 repository 方法 |
 | 錯誤碼 | 1,406（TW） | 1,406 + 6 語系字串 |
@@ -1987,6 +1987,23 @@ namespace SerializeHelper {
 | `Common/ClientPacket.h` | 786 | `Common/ClientPacket.cpp` 785 |
 | `Common/CommonPacket.h` | 320 | `Common/CommonPacket.cpp` 320 |
 | `Common/ServerPacket.h` | 920 | `Common/ServerPacket.cpp` 919 |
+
+> ⚠️ **輪次 34 釐清：上表的兩欄是不同的東西，不是「宣告數 vs 漏掉一個」。**
+> 左欄是 `DECL_PACKET`/`DECL_DATA` **宣告行數**，右欄是 `SERIALIZE_DEFINE_PUT`
+> **序列化實作支數**。三者（785 + 320 + 919 = **2,024**）才是 `10` 卷速查表
+> 那三個數字的正確來源。
+>
+> | 檔案 | `SERIALIZE_DEFINE_PUT` 支數（實測） |
+> |---|---|
+> | `KncWX2Server/Common/ClientPacket.cpp` | **785** |
+> | `KncWX2Server/Common/CommonPacket.cpp` | **320** |
+> | `KncWX2Server/Common/ServerPacket.cpp` | **919** |
+> | **合計** | **2,024** |
+>
+> 全 repo 另有 `X2Lib/X2UDPPacket.cpp`（23）、`X2Lib/CollectPacket.cpp`（5）、
+> `KncWX2Server/GameServer/CSPacket.cpp`（1）等零星支數，總計 2,422 行
+> —— 與 §8.1.5 的「2,403」差 19，差異來自註解掉的 `SERIALIZE_DEFINE_PUT`。
+
 | `OnlyGlobal/Packet/ClientPacket_Global.h` | 130 | 127 |
 | `OnlyGlobal/Packet/CommonPacket_Global.h` | 35 | 34 |
 | `OnlyGlobal/Packet/ServerPacket_Global.h` | 279 | 280 |
