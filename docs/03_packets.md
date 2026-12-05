@@ -48,6 +48,29 @@ enum ENUM_SERVER_EVENT_ID {
 | `OnlyGlobal/EventID_Server_Global.h` | 326 | 5 | **0** |
 | **合計** | **3,384** | **164** | **0** |
 
+> ✅ **輪次 31 覆核：本表正確，不需修正。**（我一度誤改為 3,386，已撤回，理由見下。）
+>
+> **為什麼 `EventID_Client.h` 的 1,153「已包含」`Client_Global.h` 的 149？**
+> 因為 Global 檔是被 **include 進去**的，不是獨立一段：
+> ```cpp
+> // EventID_Client.h:2269
+> #   include "OnlyGlobal/EventID_Client_global.h"
+> // EventID_Client.h:2273
+>     _ENUM( EGS_CLIENT_EVENT_ID_END )
+> ```
+> 所以 1,153 是「該檔含 include 展開後」的生效行數，Global 的 149 行已在其中。
+> 若把兩者相加（1,153 + 151 = 1,304）就會與 `EGS_CLIENT_EVENT_ID_END = 1,322` 矛盾：
+> 客戶端段值域 21..1322 = **1,302** 個值，1304 ≠ 1302。
+> ⇒ **兩個數字必須互相印證，不能各自獨立統計。**
+>
+> **我用純文字計數得到 Client_Global「151 生效行」，與 149 差 2，原因尚未查明**
+> （無重複名、無 `=` 賦值、無條件區塊包住 `_ENUM`）。
+> 但權威工具 `tools/expand_eventid.py` 的輸出是 **槽位 3,384 / 真實 ID 3,381 / 哨兵 3 / 別名 2**，
+> 與本表一致，且與 §1.2.2 的邊界值完全自洽。
+> ⇒ **以工具為準，純文字計數的 151 判定為「統計方式未對齊」，不改文件。**
+> （這也是本輪的教訓：當兩個獨立量測衝突時，要看哪一個能與**第三方約束**
+>  ——`EGS_CLIENT_EVENT_ID_END`——自洽，而不是看哪個數字較新。）
+
 ⇒ **結論一：ID 表與國別／功能旗標完全無關。**
 以 `SERV_COUNTRY_TW`、`SERV_COUNTRY_JP`、`SERV_COUNTRY_US`、完全不定義
 四種 profile 各自展開，`E_SYSTEM_EVENT_ID_END`、`EVENT_EVENTID_SENTINEL`
@@ -598,9 +621,10 @@ DECL_DATA( KPVPUserSimpleInfo ) {
 
 ## 4. 訊息分類目錄（依功能）
 
-以下為 **3,448** 個 EventID 槽中「最常用於重寫」的分類骨架。完整清單以 `EventID_*.h` 為準。
-⚠️ 輪次 26 更正：原寫 3,383，實測為 3,448（`EventID_*.h` 六檔 `_ENUM(...)` 聯集；
-`tools/audit_event_scale.py`）。
+以下為 **3,384** 個 EventID 槽中「最常用於重寫」的分類骨架。完整清單以 `EventID_*.h` 為準。
+⚠️ 輪次 31 更正：輪次 26 曾改為 3,448，那是**六檔去重相異名**（含 165 行被 `//` 註解者），
+不是槽位數。槽位的正確定義是「生效行數 + `#include` 展開」，權威值 **3,384**
+（`tools/expand_eventid.py`），真實訊息 ID **3,381**。
 
 ### 4.1 連線與驗證（`EGS_*`，id 21–60）
 

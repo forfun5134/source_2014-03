@@ -99,7 +99,10 @@ def main():
     print('=' * 66)
     print('訊息規模稽核（輪次 26）')
     print('=' * 66)
-    print('【集合 1】EventID 槽 = EventID_*.h 的 _ENUM(...)')
+    print('【集合 1】_ENUM 相異名 ⚠️ 這不是「槽位數」！')
+    print('    本集合用 re.findall 抓，會包含 (a) 被 // 註解掉的行 (b) 巨集定義行。')
+    print('    「EventID 槽位」的權威值是 tools/expand_eventid.py 的 3,384（生效行 + include 展開）。')
+    print('    輪次 31 已因此在 00/03 造成一次誤更正，勿再混用。')
     for k, v in enum_by_file.items():
         print('  %-38s %5d' % (k, v))
     print('  %-38s %5d' % ('本體三檔相異', result['eventid_enum_base_only']))

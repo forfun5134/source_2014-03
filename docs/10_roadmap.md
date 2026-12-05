@@ -853,20 +853,20 @@ test('data042.kom header', async () => {
 | 明文 `PWD=` 的 `.dsn` | **519 / 519（全部）**，同一組帳密 | `07_server.md` §8.4 |
 | 可執行檔 | 7 個（6 伺服器 + `X2`） | `07_server.md` |
 | `exec dbo.*` SP 呼叫點（原始碼） | **2,007**（1,194 個相異名；31 個檔） | `08_database.md` §3.9 |
-| `exec dbo.*` 活呼叫點（**TWHK profile**） | **715**（**489** 個相異名） | `08_database.md` §3.9.3 |
+| `exec dbo.*` 活呼叫點（**TWHK profile**，口徑 A） | **715**（**489** 個相異名）⚠️ **B 級**：無工具可完整重跑（近似值 705/485，見 `08` §3.9.1） | `08_database.md` §3.9.3 |
 | SP 定義覆蓋率（TWHK 活路徑） | **53 / 489 = 10.8%**；436 個無定義 | `08_database.md` §3.9.2 |
-| `P_` 系列定義數 | **0**（249 個活 SP 名全無定義） | `08_database.md` §3.9.2 |
+| `P_` 系列定義數 | **0**（249 個活 SP 名全無定義；另一口徑為 251，見 §3.9.1 口徑表） | `08_database.md` §3.9.2 |
 | `#ifdef` 死分支的呼叫點 | **931 點 / 569 名**（`SERV_ALL_RENEWAL_SP` 僅 IN 版開） | `08_database.md` §3.9.3 |
-| `%s` 字串參數（非繫結） | **507**；**400（79%）無消毒** | `08_database.md` §3.9.4 |
+| `%s` 字串參數（非繫結） | **623**；**491（78.8%）無消毒**（輪次 27 更正；原 507/400） | `08_database.md` §3.9.4 |
 | `RemoveInvalidMark` 副作用 | 把**一般空格與全形空格**都換成 `*` | `08_database.md` §3.9.5 |
-| SP 呼叫巨集 | `DO_QUERY` 1,793 / `NO_ARG` 106 / `NO_PROFILE` 90 | `08_database.md` §3.10.2 |
+| SP 呼叫巨集 | `DO_QUERY` 1,793 / `NO_ARG` 106 / `NO_PROFILE` **88**（輪次 27 更正） | `08_database.md` §3.10.2 |
 | SP 參數個數可反推率 | **98.9%**（695/703 活記錄） | `08_database.md` §3.10.1 |
 | 同 SP 多簽名 | **4 / 483**，其中僅 1 個是真的 arity 不同 | `08_database.md` §3.10.3 |
 | 活 SP 有可觀測輸出欄位 | **226 / 483（46.8%）** | `08_database.md` §3.10.5 |
 | 🔴 bug：`P_GSkill_New_UPD` 漏逗號 | `%d, %d, %d, %d %d` 於 2 處活站點 → SQL 語法錯誤、靜默失效 | `08_database.md` §3.10.4 |
 | 🔴 bug：`EBP_BuyCashItemTake_SET` arity | 同 SP 被 4 參數與 5 參數兩種呼叫，TWHK 兩條都活 | `08_database.md` §3.10.4 |
 | `UidType` = `__int64` vs `%d` | `%I64d` 用 0 次；`%d` 7,567 次 → 64-bit UID 可能被截斷 | `08_database.md` §3.10.6 |
-| SQL Server 表 | **291**（DB1 220 + DB2 71） | `08_database.md` |
+| SQL Server 表 | **284**（DB1 216 + DB2 68）（輪次 27 更正；原 291） | `08_database.md` |
 | SP | 395（DB1）+ 132（DB2） | `08_database.md` |
 | SQL 函式 | 21 | `08_database.md` |
 | `.dsn` 檔 | 519（**全部**含明文 PWD） | `08_database.md` |
@@ -906,6 +906,6 @@ test('data042.kom header', async () => {
 | 對帳式 −91 的拆解 | 75（`GSUserParty.h` 不編譯）+ **16**（`#ifdef/#else` 互斥分支，非 bug） | `07_server.md` §5A.4.3 |
 | 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
 | 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |
-| 封包 `typedef` 別名訊息 | **415**（`KPacketOK` 佔 142） | `03_packets.md` §8.2 |
+| 封包 `typedef` 別名訊息 | **417** 宣告 / 410 相異名 / 192 型別（輪次 24 更正；原 415） | `03_packets.md` §8.2 |
 | `SERIALIZE_DEFINE_PUT` 實作 | **2,403** 支（活，`KncWX2Server/`） | `03_packets.md` §8.4.3 |
 | 同檔兩份 `DECL_PACKET`（`#ifdef` 分歧） | **17** 組 | `03_packets.md` §8.4.4 |
