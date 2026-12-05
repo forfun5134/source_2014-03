@@ -834,6 +834,9 @@ test('data042.kom header', async () => {
 | ScriptData 唯一權威檔 | 道具 `ItemTemplet.xlsm`（14,928 列）；任務 `QuestTable2.xlsx`（694）；掉落 `DropTable3.xlsm`（27,704） | `05_gamedata.md` §10.2 |
 | ScriptData VBA 匯出器 | **6 個 `.xlsm` 內建 `vbaProject.bin`**（不是外部工具） | `05_gamedata.md` §1.1 |
 | Excel 匯出的 Lua API | **17 個 `g_p*:Add*`**，全部對得上 `lua_tinker::decl` | `05_gamedata.md` §1.1 |
+| `g_p*` 註冊數 | 伺服器 **17**、客戶端 **52**、交集 **12**；只有伺服器的 5 個（`EDInventoryExpand`/`PartyManager`/`RandomItemManager`/`ResolveItemManager`/`SynthesisManager`） | `05_gamedata.md` §10.5 |
+| `Item.bas` 取用欄位 | **104 個**（靜態 `Range("XX1")` 86 + 動態拼接 `"C"&str` 18），最大 `DK1`(115)；跳號 11 個 | `05_gamedata.md` §10.4 |
+| `SetItem.Option` 孤兒引用 | **28 個**（`30005`–`30155` 間隔 5，`.xls` 與 `.xlsm` 皆缺）⇒ 匯入須降為警告 | `05_gamedata.md` §11 |
 | `Quest` 列數 | 694（+815 子任務） | `05_gamedata.md` |
 | `X2_STATE` 實際使用 | 22 個 | `06_gameplay_client.md` |
 | `USI_*` 玩家狀態 | 84 個 | `06_gameplay_client.md` |
