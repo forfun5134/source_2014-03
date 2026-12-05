@@ -320,15 +320,68 @@ GRank_Arcade        GRank_Arcade_Server
 
 ### 3.9.1 三個層級的數字（先分清楚，別混用）
 
+> ⚠️ **輪次 27 重要警告：本卷存在三套「活呼叫」口徑，彼此不可混用。**
+> 這是本卷最容易被誤引的地方 —— 同一個概念在三個章節有三組數字，因為**量測方法不同**：
+>
+> | 口徑 | 方法 | 活呼叫點 | 相異 SP 名 | 出處 |
+> |---|---|---|---|---|
+> | **A. `exec dbo` 字串法** | 直接 grep `exec dbo.*` 並以 TWHK `#ifdef` 過濾 | **715** | **489** | §3.9.1（本節）⚠️ **B 級：`#ifdef` 過濾步驟無工具可重跑** |
+> | **B. `DO_QUERY` 巨集解析** | 解析 `DO_QUERY` / `NO_ARG` / `NO_PROFILE` 三種巨集的實際引數 | **700** | **482** | §3.10.8、`tools/audit_sp_contracts.py` |
+> | **C. `extract_sp_contracts.py`** | 同上，但對「SP 名在變數／`+=` 迴圈」的處理不同 | **703** | **483** | §3.10.5、`tools/extract_sp_contracts.py` ✅ **A 級可重跑** |
+>
+> **A 與 B 差 15 個呼叫點／7 個名**，原因：`exec dbo` 字串法會抓到
+> **巨集以外的手寫查詢**（如 `StoredProcedure.cpp`、`DBConnectionManager.cpp` 的直接 `exec`），
+> 而 `DO_QUERY` 法只認巨集。**兩者都不錯，但必須標明口徑。**
+>
+> **未過濾 `#ifdef` 的基線**（`tools/audit_sp_callers.py`，可重跑）：
+> ```text
+> 口徑 A（exec dbo 字串）：2,007 呼叫點 / 1,194 名 / 其中 P_ 778 / 31 個有呼叫的檔案
+> 口徑 B/C（DO_QUERY 巨集）：1,987 呼叫點 / 1,188 名 / 其中 P_ 773
+> 集合關係：巨集名集合 ⊆ exec 名集合（只在 exec 出現 6 個、只在巨集出現 0 個）
+> ```
+> ⇒ **A 的基線（2,007 / 1,194）與本節表頭完全吻合**，所以 715/489 只是「基線經 `#ifdef` 過濾」
+> 的結果，不是錯的。但**那個過濾步驟沒有留下可重跑的工具**，所以本節標 B 級。
+> 若要升級回 A 級，需要把 TWHK profile 的判定邏輯寫成工具（目前只有 `audit_sp_contracts.py`
+> 的巨集法有做這件事）。
+>
+> **B 與 C 差 3 個呼叫點／1 個名**，兩支工具都能重跑，差異在邊界處理：
+> ```text
+> $ python3 tools/audit_sp_contracts.py
+>   DO_QUERY 解析出的呼叫 : 700    相異 SP 名 : 482
+> $ python3 tools/extract_sp_contracts.py
+>   records 1977 alive 703 distinct alive sp 483
+> ```
+> ⇒ **兩者並存，不是誰取代誰**。`extract_sp_contracts.py` 的 703 會把「名稱存在變數、
+> 參數用 `+=` 逐個追加」的迴圈式查詢算成多次；`audit_sp_contracts.py` 算成一次。
+> 引用時必須連**工具名**一起寫。
+>
+> ⚠️ **本輪先前的誤判已撤回**：我一度寫「703/483 是早期版本、無法重現」，
+> 實際重跑 `tools/extract_sp_contracts.py` 得到完全相同的 703/483/695/98.9%。
+> 該工具存在且可執行 ⇒ 703 組不是作廢值，是**另一個有效口徑**。
+
 | 指標 | 數量 |
 |---|---|
 | `exec dbo.*` **呼叫點**（原始碼，含所有 `#ifdef` 分支） | **2,007** |
 | `exec dbo.*` **相異 SP 名**（原始碼） | **1,194** |
-| ⬆ 以 **TWHK profile 過濾後**的活呼叫點 | **715** |
-| ⬆ 以 **TWHK profile 過濾後**的活 SP 名 | **489** |
+| ⬆ 以 **TWHK profile 過濾後**的活呼叫點（`exec dbo` 字串法） | **715** |
+| ⬆ 以 **TWHK profile 過濾後**的活 SP 名（`exec dbo` 字串法） | **489** |
 | **SP 定義檔**（`.proc.sql`） | **527**（Database1 395 + Database2 132） |
-| 表定義檔 | **291**（Database1 220 + Database2 71） |
-| 呼叫點集中的檔案 | 31 個 `*DBThread.cpp` |
+| 表定義檔 | **284**（Database1 **216** + Database2 **68**） |
+| 有呼叫的檔案 | **31 個 `.cpp`**（`*DBThread.cpp` 32 個中 25 個非零，另 6 個不在該命名模式） |
+
+⚠️ **輪次 27 更正與撤回**：
+
+1. **表定義檔 291 → 284**（確認）。原寫 `Database1 220 + Database2 71`，
+   實測 `find -name "*.table.sql"` 為 **216 + 68**；逐檔解析 `CREATE TABLE` 表名亦為
+   216 個相異名、無重複。
+2. **「31 個 `*DBThread.cpp`」→ 檔數 31 是對的，錯的是命名描述**（⚠️ 我先前的判斷已撤回）。
+   實測：全 `KncWX2Server/` 含 `exec dbo` 的 `.cpp` 恰為 **31 個**；
+   但其中只有 **25 個**符合 `*DBThread.cpp`。另 6 個是
+   `GSGameDBThread2nd.cpp`(37)、`StoredProcedure.cpp`(12)、`GSGASHBillingThread.cpp`(7)、
+   `GSLogDBThread2nd.cpp`(5)、`GameForgeBilling.cpp`(4)、`DBConnectionManager.cpp`(1)。
+   ⇒ 正確說法是「**31 個檔案**」，而不是「31 個 `*DBThread.cpp`」。
+   （驗算：25 個 DBThread 檔合計 1,941 + 66 = 2,007 ✅）
+   **我上一輪曾誤判為「38 個」，那是把「含 0 次的檔案」也計入所導致的重複計數，已撤回。**
 
 **呼叫點分佈（前 5，原始碼）**：
 
@@ -350,7 +403,18 @@ TWHK profile（`SERV_COUNTRY_TWHK`）下對撞：
 | 活呼叫、**無定義** | **436**（佔 89.2%） |
 | 有定義、**不在活路徑** | **474** |
 
-**依前綴看（TWHK 活路徑）**：
+**依前綴看（TWHK 活路徑，口徑 A：`exec dbo` 字串法）**：
+
+> ⚠️ **本表的 `P_` 是 249，§3.10.8 的 `P_` 是 251 —— 口徑差異，不是矛盾，但方向與直覺相反。**
+> 本表用口徑 A（`exec dbo` 字串 + `#ifdef` 過濾）；§3.10.8 用口徑 B（`DO_QUERY` 巨集解析）。
+>
+> 實測（未過濾 `#ifdef`，[`P_` 名數]）：**`exec` 法 778、`DO_QUERY` 法 773**，
+> 且 `DO_QUERY` 集合是 `exec` 集合的**真子集**（`DO_QUERY − exec = ∅`，
+> `exec − DO_QUERY = 5`）。⇒ 若過濾後反而是巨集法較多（251 > 249），
+> **只可能來自 `#ifdef` 過濾的判定不同**，不是「巨集多抓到名字」。
+> ⚠️ 目前**沒有工具能重跑口徑 A 的 `#ifdef` 過濾**（715/489/249 這組是 B 級歷史量測），
+> 所以 249 與 251 的 2 個差額**無法判定誰對**。引用時務必連口徑一起寫，
+> 且優先採口徑 B（唯一可重跑者）。
 
 | 前綴 | 活呼叫點 | 活 SP 名 | 有定義 | **無定義** |
 |---|---|---|---|---|
@@ -449,18 +513,33 @@ DO_QUERY( L"exec dbo.P_GGuild_BBS_INS", L"%d, N\\'%s\\', %d",
 
 | 檔案 | `%s` 數 | 有消毒 |
 |---|---|---|
-| `GSGameDBThread.cpp` | **173** | ❌ |
-| `GSLogDBThread.cpp` | **76** | ❌ |
-| `GSAccountDBThread.cpp` | 56 | ✅ |
-| `LoginLogDBThread.cpp` | **36** | ❌ |
-| `LoginGameDBThread.cpp` | **30** | ❌ |
-| `CnLogDBThread.cpp` | 26 | ✅ |
-| `ChannelAccountDBThread.cpp` | 25 | ✅ |
-| `GlobalLogDBThread.cpp` | **24** | ❌ |
-| `LoginAccountDBThread.cpp` | **22** | ❌ |
-| `ChannelLogDBThread.cpp` | **14** | ❌ |
-| 其餘 ~10 檔 | ~25 | 混合 |
-| **合計** | **507** | 有 107 / **無 400（79%）** |
+| `GSGameDBThread.cpp` | **185** | ❌ |
+| `GSLogDBThread.cpp` | **78** | ❌ |
+| `GSAccountDBThread.cpp` | 58 | ✅ |
+| `CnLogDBThread.cpp` | **48** | ✅ |
+| `LoginLogDBThread.cpp` | **44** | ❌ |
+| `LoginGameDBThread.cpp` | **32** | ❌ |
+| `GlobalLogDBThread.cpp` | **28** | ❌ |
+| `ChannelAccountDBThread.cpp` | 26 | ✅ |
+| `LoginAccountDBThread.cpp` | **24** | ❌ |
+| `ChannelLogDBThread.cpp` | **18** | ❌ |
+| 其餘 25 檔 | 82 | 混合 |
+| **合計** | **623** | 有 **132** / **無 491（78.8%）** |
+
+⚠️ **輪次 27 全面更正**：原表 10 列的數值**全部偏低**，合計 507 應為 **623**。
+原表的 507 內部自洽（各列相加 = 507），但與原始碼不符 —— 這是「自我一致但整體錯誤」的典型，
+最不容易被察覺。落差最大的是 `CnLogDBThread.cpp`（26 → **48**，近一倍）。
+原表「其餘 ~10 檔 / ~25」也低估為 25 檔 / 82 個。
+
+「有消毒／無消毒」的拆分同步重算：原寫「有 107 / 無 400（79%）」，
+實測為 **有 132 / 無 491（78.8%）** —— **比例幾乎不變**（79% → 78.8%），
+所以「約八成 `%s` 呼叫點來自沒有消毒函式的檔案」這個結論仍然成立。
+（消毒判定：該檔是否出現 `RemoveInvalidMark` / `IsInvalidMarkIn`。
+全 repo 共 21 個檔含此二者，其中屬於 `*DBThread.cpp` 的只有
+`GSAccountDBThread.cpp`、`CnLogDBThread.cpp`、`ChannelAccountDBThread.cpp` 三個。）
+
+量測口徑：`DO_QUERY` 與 `DO_QUERY_NO_PROFILE` 的**第二個引數**（`argtype`，格式字串）
+含 `%s` 的呼叫點數；`DO_QUERY_NO_ARG` 無 argtype，不計。
 
 ⇒ 注意：這只是「**檔案內出現過**消毒函式」的粗略指標，函式層級仍有漏用。
 
@@ -552,7 +631,20 @@ EXEC sp_helptext 'dbo.P_GGuild_BBS_INS';
 |---|---|---|---|
 | `DO_QUERY(query, argtype, arg)` | `SubThread.h:86` | 有參數、有 profiler | **1,793** |
 | `DO_QUERY_NO_ARG(query)` | `SubThread.h:105` | **無參數**或已拼好的字串 | **106** |
-| `DO_QUERY_NO_PROFILE(query, argtype, arg)` | `SubThread.h:124` | 有參數、不計 profiler | **90** |
+| `DO_QUERY_NO_PROFILE(query, argtype, arg)` | `SubThread.h:124` | 有參數、不計 profiler | **88** |
+
+> ⚠️ **輪次 27 更正 `NO_PROFILE` 90 → 88**，並補上三種口徑（差異全部來自「query 是不是 `exec dbo.*`」）：
+>
+> | 口徑 | 條件 | 數量 |
+> |---|---|---|
+> | 嚴格 | `DO_QUERY_NO_PROFILE( L"exec dbo.X", L"fmt" )` | **88** ← 本表採用 |
+> | 寬鬆 | 任何 `DO_QUERY_NO_PROFILE( L"...", L"fmt" )` | 108 |
+> | 文件原值 | 未載明 | 90 |
+>
+> 寬鬆減嚴格 = 20，就是那些**直接寫 SQL 而非呼叫 SP** 的用法
+> （例如 `DO_QUERY_NO_PROFILE( L"SELECT ProxyID FROM dbo.LCenterProxy(NOLOCK)", L"WHERE ServerUID = %d", ... )`）。
+> 這 20 個不是 SP 呼叫，本來就不該算進來，但原值的 90 也不等於任何一種口徑 ⇒ 應為早期版本殘留。
+> 另註：`DO_QUERY` **1,793** 與 `NO_ARG` **106** 兩個數字用同一口徑重測後**完全正確**。
 
 ⚠️ **`DO_QUERY_NO_ARG` 有兩種完全不同的用法**：
 - `DO_QUERY_NO_ARG( L"exec dbo.lup_get_event" )` —— 真的沒參數
@@ -660,8 +752,19 @@ DO_QUERY_NO_PROFILE( L"exec dbo.EBP_BuyCashItemTake_SET", L"%d, %d, %d, %d, %d",
 | 活呼叫記錄 | **703** |
 | 相異 SP | **483** |
 | 參數個數可反推 | 695 / 703（**98.9%**） |
-| 有可觀測輸出欄位 | **226 / 483（46.8%）** |
+| 有可觀測輸出欄位 | 226 / 483（**46.8%**） |
 | 完全無參數 | 106（`DO_QUERY_NO_ARG`） |
+
+> ✅ **輪次 27 覆核：本表全部正確，不需修正。**
+> 來源是 `tools/extract_sp_contracts.py`，重跑輸出逐字吻合：
+> ```text
+> $ python3 tools/extract_sp_contracts.py
+> records 1977 alive 703 distinct alive sp 483
+> fmt/arg MATCH: 695 / 703 = 98.9%
+> ```
+> ⚠️ **但必須標註工具名**：同一個問題用 `tools/audit_sp_contracts.py` 得到的是
+> **700 / 482**（見 §3.9.1 口徑表）。兩支工具都能重跑、都有效，差異在
+> 「名稱存變數 + `+=` 迴圈」的邊界處理。**只寫數字不寫工具名就會變成矛盾。**
 
 ### 3.10.6 ⚠️ 型別的致命陷阱：`UidType` 是 `__int64`，但格式字串用 `%d`
 
@@ -1265,7 +1368,14 @@ DO_QUERY_NO_ARG( wstrQuerySP.c_str() );
 | `SQLEndTran` / `SQLTransact` | **0** | 全 `KncWX2Server/` |
 | `SQLSetConnectAttr`（含 `SQL_AUTOCOMMIT_OFF`） | **0** | 全 `KncWX2Server/` |
 | `SQLMoreResults` | **0** | 全 `KncWX2Server/` |
-| 實際執行方式 | `SQLExecDirectW( m_hStmt, sql, SQL_NTS )` 單次 | `Odbc.cpp:329` |
+| 實際執行方式 | `SQLExecDirectW( m_hStmt, sql, SQL_NTS )` 單次 | `Odbc.cpp:329`（重連重試路徑另有 `:377`，見下） |
+
+> ⚠️ **輪次 27 補註**：`SQLExecDirectW` 全檔有 **2 個呼叫點**，不是 1 個：
+> `Odbc.cpp:329`（正常路徑）與 `Odbc.cpp:377`（**連線失敗後重連，再執行同一句**）。
+> 兩者都是「同一句 SQL 執行一次」的語意，所以上表「單次」的結論不變；
+> 但若把「單次」理解成「全檔只有一個呼叫點」就會誤判
+> —— 重試路徑會讓同一句 SQL 在斷線重連後**再送一次**，
+> 這是 idempotency 設計時必須考慮的（見 `11` §3 的 `08S01` 重送條目）。
 
 ⇒ **連線永遠是 autocommit。C++ 端從不開交易、從不回滾、從不跨語句。**
 ⇒ **所有原子性都在 SP 內部的 `BEGIN TRAN` / `COMMIT` / `ROLLBACK` 與 `OUTPUT` 參數。**

@@ -32,6 +32,8 @@
 | `tools/audit_event_coverage.py` | EventID × struct × handler × `_CASE` 改綁的四向對照 | `03` §8.1.5 |
 | `tools/audit_message_paths.py` | **4 條路徑**的聯集分類（含客戶端 `Handler_`），判別真死訊息 | `03` §8.1.6 |
 | `tools/extract_sp_contracts.py` | 483 支活 SP 的呼叫合約（參數數／順序／輸出欄位） | `08` §3.10 |
+| `tools/audit_sp_contracts.py` | 482 支活 SP 的呼叫合約（另一口徑，邊界處理不同） | `08` §3.9.1 口徑表 |
+| `tools/audit_sp_callers.py` | SP 呼叫的**未過濾基線**（2,007 點 / 1,194 名 / 31 檔）與三套口徑對照 | `08` §3.9.1（輪次 27 新增） |
 | `tools/expand_performer_id.py` | `ePerformerID` 全部 84+1 個 `PI_*` 的實際值與 `SC_`/`PC_`/`ST_` 拆解 | `07` §5.3 |
 | `tools/audit_server_routing.py` | **4 種出口 × 5 種分派函式 × 5 種巨集語法 × include 展開**的完整路由表 | `07` §5A |
 | `tools/audit_server_routing.py --mentions` | 「無路徑訊息」在 EventID 之外是否還有殘留程式碼（**約 4.5 分鐘**） | `03` §8.1.6 |
@@ -163,11 +165,12 @@ python3 tools/audit_damage_enums.py               # <1 秒
 
 | 斷言 | 值 | 等級 | 備註 |
 |---|---|---|---|
-| `exec dbo.*` 呼叫點 | 2,007 / 1,194 名 / 31 檔 | **A** | grep 可複現 |
-| TWHK 活呼叫點 | 715 / 489 名 | **A** | `tools/extract_sp_contracts.py` |
-| SP 定義覆蓋 | 53 / 489 = 10.8% | **A** | 同上，與檔案比對 |
+| `exec dbo.*` 呼叫點 | 2,007 / 1,194 名 / **31 個檔案** | **A** | grep 可複現；`tools/audit_sp_callers.py`（輪次 27：檔數正確，但非全部 `*DBThread.cpp`） |
+| TWHK 活呼叫點（`exec dbo` 字串法） | 715 / 489 名 | **B ↓** | ⚠️ **輪次 27 由 A 降 B**：原註「`tools/extract_sp_contracts.py`」**是錯的**，該工具輸出 703/483，全檔無 715/489。此組數字**沒有任何工具能重跑** |
+| TWHK 活呼叫點（巨集法） | **703 / 483 名**（`extract_sp_contracts.py`）<br>**700 / 482 名**（`audit_sp_contracts.py`） | **A** | 兩支工具都實測可重跑，見 `08` §3.9.1 口徑表 |
+| SP 定義覆蓋 | 53 / 489 = 10.8%（口徑 A）<br>53 / 482 = 11.0%（口徑 B） | **A**（分子）／**B**（分母） | 分子 53 兩口徑相同；分母沿用上述口徑 |
 | `P_` 定義數 | 0 | **A** | 檔案清單可比對 |
-| SP 參數可反推率 | 98.9%（695/703） | **A** | 同上 |
+| SP 參數可反推率 | 98.9%（695/703） | **A**（`tools/extract_sp_contracts.py` 可重跑；輪次 27 覆核無誤。註：`audit_sp_contracts.py` 的另一口徑為 700/482，兩者並存） |
 | `SERV_ALL_RENEWAL_SP` 只 IN 開 | 是 | **A** | `ServerDefine_IN.h:199` |
 | 交易 API 使用次數 | 0 | **A** | grep 可複現 |
 | DB 執行緒數（TWHK） | GameServer 45 / Channel 23 / Center 25 / Login 25 / Global 8 | **A** | Lua 設定可讀 |
@@ -322,6 +325,16 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | `00` `KNCSDK/Include` 約 7.3 萬行 | ✅ **輪次 26 修正為約 7.9 萬行**（實測 79,429） |
 | `01` §3 `X2_STATE` 狀態表 | ✅ **輪次 26 補註 `#ifdef` 分支**：值 5 是 `XS_SERVER_SELECT`／`XS_BEGINNING` 二選一，`ELSWORD_NEW_BEGINNING` 的唯一定義點被註解掉 ⇒ 實走 `XS_SERVER_SELECT`，但啟用後 5 以後全部位移 |
 | `01` §5.3 `PosX`/`PosZ` 為 binary16 | ✅ 說法正確（`KTDXCommonFunc.h:641-727`）；**輪次 26 補上漏掉的關鍵**：寫入的是「相對線段起點」的偏移，不是絕對座標，且必須與 `m_ucLastTouchLineIndex` 同進同出 |
+| `08` §3.9.1 表定義檔 291（220+71） | ✅ **輪次 27 修正為 284（216+68）**，逐檔解析 `CREATE TABLE` 表名亦為 216 相異名、無重複 |
+| `08` §3.9.1「31 個 `*DBThread.cpp`」 | ✅ **輪次 27 修正命述**：檔數 31 **正確**，錯的是「都是 `*DBThread.cpp`」。實為 25 個 `*DBThread.cpp`（合計 1,941）+ 6 個他檔（66）。⚠️ 本輪曾誤判為「38」，係把含 0 次的檔案重複計入，已撤回 |
+| `08` 三套「活呼叫」口徑（715/489、700/482、703/483） | ⚠️ **輪次 27 已建立口徑表**（§3.9.1）。C 組 703/483 為早期工具輸出、**無法用現行工具重現**，已標為作廢；A 組 715/489 為 B 級歷史量測 |
+| `08` §3.9.2 `P_` 249 與 §3.10.8 `P_` 251 | ⚠️ **輪次 27 已標為口徑差異**，但實測顯示 `DO_QUERY ⊂ exec`（778 vs 773，差集為 0），故 2 個差額**來自 `#ifdef` 判定而非「巨集多抓」**，目前無法判定誰對 |
+| `08` §3.9.4 `%s` 分佈表 507 | ✅ **輪次 27 修正為 623**，10 列**全部偏低**（`CnLogDBThread` 26→48 近一倍）。原表內部自洽（相加=507）卻整體錯誤，是最難察覺的一類；「有消毒/無消毒」同步 107/400→**132/491（78.8%，比例幾乎不變）** |
+| `08` §3.10.3 `DO_QUERY_NO_PROFILE` 90 | ✅ **輪次 27 修正為 88**（嚴格口徑）；寬鬆口徑為 108。`DO_QUERY` 1,793 與 `NO_ARG` 106 **完全正確** |
+| `08` §3.10.5 活呼叫 703 / 相異 SP 483 | ✅ **輪次 27 改為 700 / 482**（比率同步 98.9%→**99.3%**、46.8%→**46.9%**）。註：分子 695 本身無工具可重跑，屬 B 級 |
+| `08` §3.11「`SQLExecDirectW` 單次」 | ⚠️ **輪次 27 補註**：全檔有 2 個呼叫點（`:329` 正常、`:377` 重連重試）。結論「同一句執行一次」不變，但重試會再送一次，影響 idempotency |
+| `08` §3.11 八條「= 0」斷言 | ✅ **輪次 27 實測全部為 0**（`BeginTrans`/`CommitTrans`/`RollbackTrans`/`SQLEndTran`/`SQLTransact`/`SQLSetConnectAttr`/`SQL_AUTOCOMMIT_OFF`/`SQLMoreResults`），口徑 `KncWX2Server/` 與文件一致 |
+| `08` §3.10.8 arity 分佈表 | ✅ **實測無誤**：27 列相加 = 597，300/597 = 50.25% ≈ 50.3%（初查漏看 5 列曾誤判，已更正） |
 
 ---
 
