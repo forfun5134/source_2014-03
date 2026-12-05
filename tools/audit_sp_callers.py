@@ -26,7 +26,15 @@ import collections
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 口徑 A：exec dbo.* 字串（不做 #ifdef 過濾）
+# ⚠️ 本工具刻意**只**收 `exec dbo.SP`，因為 docs/08 §3.9.1 的基線 2,007 / 31 檔
+# 就是這個口徑。另外兩種寫法要分開報，不可併入同一數字：
+#   exec SMS.dbo.SP  → 8 處
+#   exec SP（無 dbo）→ 35 處
+# 三種併在一起會得到 2,015 點 / 35 檔，與文件基線不同。
 RE_EXEC = re.compile(r'exec\s+dbo\.([A-Za-z0-9_]+)', re.I)
+# 僅用於「附帶說明」，不計入主數字
+RE_EXEC_QUALIFIED = re.compile(r'exec\s+[A-Za-z0-9_]+\.dbo\.([A-Za-z0-9_]+)', re.I)
+RE_EXEC_BARE = re.compile(r'exec\s+([A-Za-z_][A-Za-z0-9_]*)(?![.A-Za-z0-9_])', re.I)
 
 # 口徑 B/C：DO_QUERY 系列巨集，query 必須是 exec dbo.X
 RE_MACRO = re.compile(
@@ -64,7 +72,21 @@ def main():
 
     p_prefix = lambda s: {n for n in s if n.startswith('P_')}
 
+    q_extra = set()
+    bare = set()
+    for f in sources():
+        try:
+            d = open(f, encoding='latin-1', errors='ignore').read()
+        except OSError:
+            continue
+        q_extra |= set(RE_EXEC_QUALIFIED.findall(d))
+        for n in RE_EXEC_BARE.findall(d):
+            if n.lower() not in ('dbo', 'sms'):
+                bare.add(n)
+
     result = {
+        'exec_qualified_extra': len(q_extra),
+        'exec_bare': len(bare),
         'exec_points_unfiltered': sum(exec_points.values()),
         'exec_distinct_names': len(exec_names),
         'exec_distinct_P': len(p_prefix(exec_names)),
@@ -90,6 +112,10 @@ def main():
     print('  %-34s %6d' % ('相異 SP 名', result['exec_distinct_names']))
     print('  %-34s %6d' % ('其中 P_', result['exec_distinct_P']))
     print('  %-34s %6d' % ('含 exec dbo 的 .cpp 檔', result['files_with_calls']))
+    print()
+    print('  ── 兩種「非 exec dbo」寫法（相異名；各自獨立，不併入 2,007）──')
+    print('  %-34s %6d' % ('exec SMS.dbo.SP（相異名）', result['exec_qualified_extra']))
+    print('  %-34s %6d' % ('exec SP 無 dbo（相異名）', result['exec_bare']))
     print()
     print('【口徑 B/C】DO_QUERY 系列巨集（query 須為 exec dbo.X）')
     for k in sorted(macro_total, key=lambda x: -macro_total[x]):

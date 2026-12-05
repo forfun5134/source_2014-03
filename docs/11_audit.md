@@ -34,6 +34,10 @@
 | `tools/extract_sp_contracts.py` | 483 支活 SP 的呼叫合約（參數數／順序／輸出欄位） | `08` §3.10 |
 | `tools/audit_sp_contracts.py` | 482 支活 SP 的呼叫合約（另一口徑，邊界處理不同） | `08` §3.9.1 口徑表 |
 | `tools/audit_sp_callers.py` | SP 呼叫的**未過濾基線**（2,007 點 / 1,194 名 / 31 檔）與三套口徑對照 | `08` §3.9.1（輪次 27 新增） |
+| `tools/audit_sp_exec_profile.py` | 口徑 A 的 TWHK `#ifdef` 過濾重跑（705/485，`P_` 346 吻合）+ `load_profile()` 的權威實作 | `08` §3.9.1、`00` §3（輪次 28 新增） |
+| `tools/audit_serv_flags.py` | `SERV_*` 巨集的九種計數口徑（證明 742 無口徑支撐） | `00` §3（輪次 26 新增） |
+| `tools/audit_event_scale.py` | EventID 槽 vs `DECL_PACKET` 封包實作兩個集合 | `00` §8（輪次 26 新增） |
+| `tools/audit_asset_counts.py` | `.lua` / `.kom` 計數與互斥分割斷言 | `04` §7（輪次 25 新增） |
 | `tools/expand_performer_id.py` | `ePerformerID` 全部 84+1 個 `PI_*` 的實際值與 `SC_`/`PC_`/`ST_` 拆解 | `07` §5.3 |
 | `tools/audit_server_routing.py` | **4 種出口 × 5 種分派函式 × 5 種巨集語法 × include 展開**的完整路由表 | `07` §5A |
 | `tools/audit_server_routing.py --mentions` | 「無路徑訊息」在 EventID 之外是否還有殘留程式碼（**約 4.5 分鐘**） | `03` §8.1.6 |
@@ -335,6 +339,9 @@ python3 tools/audit_damage_enums.py               # <1 秒
 | `08` §3.11「`SQLExecDirectW` 單次」 | ⚠️ **輪次 27 補註**：全檔有 2 個呼叫點（`:329` 正常、`:377` 重連重試）。結論「同一句執行一次」不變，但重試會再送一次，影響 idempotency |
 | `08` §3.11 八條「= 0」斷言 | ✅ **輪次 27 實測全部為 0**（`BeginTrans`/`CommitTrans`/`RollbackTrans`/`SQLEndTran`/`SQLTransact`/`SQLSetConnectAttr`/`SQL_AUTOCOMMIT_OFF`/`SQLMoreResults`），口徑 `KncWX2Server/` 與文件一致 |
 | `08` §3.10.8 arity 分佈表 | ✅ **實測無誤**：27 列相加 = 597，300/597 = 50.25% ≈ 50.3%（初查漏看 5 列曾誤判，已更正） |
+| **【全篇前提】`SERV_COUNTRY_TWHK` 在 repo 內無生效 `#define`** | ⚠️ **輪次 28 的重大發現**：它是從 `SERV_COUNTRY_TW`／`_HK` **派生**（`ServerDefine.h:4601-4604`），而後兩者在 repo 內也全被註解。所有 `SERV_COUNTRY_*` **只能由建置參數 `/D` 傳入**——伺服器專案的 `.vcxproj` 實測**一個國別巨集都沒有**。⇒ 全篇「TWHK 下生效／不生效」都建立在「建置時確實傳了 `/D SERV_COUNTRY_TW`」這條**外部假設**上。已寫入 `00` §3 |
+| `SERV_COUNTRY_JP` 混入 TWHK profile | ✅ **輪次 28 修正兩支工具**（`audit_sp_exec_profile.py`、`audit_ifdef_shutdowns.py`）：`ServerDefine.h:4575` 的 JP 定義位於 `#ifdef SERV_INT_INTERNAL` 區塊內，而該巨集只能由建置參數傳入 ⇒ 必須排除，否則 JP 與 TWHK 兩國別分支會同時生效 |
+| `08` §3.9.1 口徑 A（715/489） | ⚠️ **輪次 28 部分重現**：新增 `tools/audit_sp_exec_profile.py` 補上 `#ifdef` 過濾，得 **705/485**（差 −10/−4），其中 **`P_` 呼叫點 346 完全吻合**、`P_` 名 250 vs 249。**不宣稱已重現 715**，仍維持 B 級 |
 
 ---
 

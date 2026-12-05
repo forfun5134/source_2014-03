@@ -48,6 +48,29 @@
 - 伺服器設定檔版本字串：`V4.0313.3`（`config_gs.ini` 的 `Internal/OpenTest/Service Version`）。
 - 客戶端地區巨集：`CLIENT_COUNTRY_TWHK` → 補丁來源 `http://patch.elsword.com.tw/`，補丁清單 `PatchPath.dat`（`X2Lib/define.h`）。
 - 伺服器地區巨集：`SERV_COUNTRY_TWHK`，連帶選擇 `NetError/NetError_def_TW.h`、`OnlyGlobal/ServerDefine/ServerDefine_TWHK.h`。
+  ⚠️ **輪次 28 補上一個全篇的基礎前提**：`SERV_COUNTRY_TWHK` **在 repo 內沒有任何生效的 `#define`**。
+  它是被**派生**出來的：
+
+  ```cpp
+  // KncWX2Server/Common/ServerDefine.h:4601-4604
+  #if defined(SERV_COUNTRY_TW) && !defined(SERV_COUNTRY_TWHK)
+      #define SERV_COUNTRY_TWHK
+  #elif defined(SERV_COUNTRY_HK) && !defined(SERV_COUNTRY_TWHK)
+      #define SERV_COUNTRY_TWHK
+  #endif
+  ```
+
+  而 `SERV_COUNTRY_TW` / `SERV_COUNTRY_HK` 在 `ServerDefine.h:4571-4580` 也只以**註解**存在
+  （唯一生效的是 `SERV_COUNTRY_JP`，且它位於 `#ifdef SERV_INT_INTERNAL` 區塊內）。
+  伺服器專案的 `.vcxproj` `PreprocessorDefinitions` 實測只有
+  `_WIN32;_DEBUG;_WINDOWS;_USE_32BIT_TIME_T`，**完全沒有國別巨集（0 處）**。
+
+  ⇒ **TWHK profile 無法從 repo 唯一決定，只能由建置參數（`/D SERV_COUNTRY_TW` 或 `_HK`）傳入。**
+  這是本規格書「以 TWHK 服務版為基準」的**隱含外部假設**：
+  全篇每一句「TWHK 下生效／不生效」都建立在「建置時確實傳了國別巨集」這條前提上。
+  重建時**必須在 build 設定裡明確補上**，否則所有 `#ifdef SERV_COUNTRY_*` 都會走 `#else`，
+  行為與本規格書描述的不同。
+  （工具實作見 `tools/audit_sp_exec_profile.py` 的 `load_profile()`。）
 - 全部組態旗標共有 **892 個 `SERV_*`** 巨集散落在 `ServerDefine_*.h` 與各 `Always_*.h`
   （`tools/audit_serv_flags.py`：本體 `ServerDefine.h` 542 相異 + 海外新增 350 + `Always_*.h` 3 = 892 聯集；
   其中 56 個在聯集內被 `#undef`，扣除後 836）。⚠️ **輪次 26 更正：原寫 742，差 150 個，

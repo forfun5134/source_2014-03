@@ -358,6 +358,58 @@ GRank_Arcade        GRank_Arcade_Server
 > ⚠️ **本輪先前的誤判已撤回**：我一度寫「703/483 是早期版本、無法重現」，
 > 實際重跑 `tools/extract_sp_contracts.py` 得到完全相同的 703/483/695/98.9%。
 > 該工具存在且可執行 ⇒ 703 組不是作廢值，是**另一個有效口徑**。
+>
+> ---
+>
+> ### 口徑 A 的部分重現（輪次 28，`tools/audit_sp_exec_profile.py`）
+>
+> R27 說「口徑 A 的 `#ifdef` 過濾無工具可重跑」，本輪把它補上了。
+> 結果**接近但不等於文件值**：
+>
+> | 指標 | 文件 §3.9.1 | 本工具重跑 | 差 |
+> |---|---|---|---|
+> | 活呼叫點 | 715 | **705** | −10 |
+> | 活相異 SP 名 | 489 | **485** | −4 |
+> | 其中 `P_` 呼叫點 | 346 | **346** | **0 ✅** |
+> | 其中 `P_` 相異名 | 249 | **250** | +1 |
+>
+> **`P_` 呼叫點 346 完全吻合**，`P_` 名差 1。整體差 10 點 / 4 名，
+> 可能來自兩個尚未對齊的細節：
+> 1. 有些 `exec` 寫在**字串拼接**裡（`L"exec " L"dbo.X"`），行級正則抓不到；
+> 2. `#elif` 鏈的求值順序（本工具把 `elif` 當獨立條件，未排除前面已成立者）。
+>
+> ⇒ **本輪不宣稱「已重現 715」**。正確結論是：
+> 口徑 A 現在**部分可重跑**（`P_` 完全對上），但仍有 10 點的未解釋差額。
+> 因此 §3.9.1 那組維持 **B 級**，並把本工具列為「可重跑的近似基線」。
+>
+> #### ⚠️ 過程中發現的兩個機制性事實（比數字本身重要）
+>
+> **1. `SERV_COUNTRY_TWHK` 不是直接設定的，而是從 `SERV_COUNTRY_TW`/`HK` 派生：**
+> ```cpp
+> // ServerDefine.h:4601-4604
+> #if defined(SERV_COUNTRY_TW) && !defined(SERV_COUNTRY_TWHK)
+>     #define SERV_COUNTRY_TWHK
+> #elif defined(SERV_COUNTRY_HK) && !defined(SERV_COUNTRY_TWHK)
+>     #define SERV_COUNTRY_TWHK
+> #endif
+> ```
+> 而 `SERV_COUNTRY_TW` / `SERV_COUNTRY_HK` **在 repo 內都沒有生效的 `#define`**
+> （`ServerDefine.h:4571-4580` 全部是註解，只有 `SERV_COUNTRY_JP` 在
+> `#ifdef SERV_INT_INTERNAL` 區塊內被定義）。
+>
+> ⇒ **`SERV_COUNTRY_*` 只能由建置參數（`/D`）傳入**。
+> 伺服器專案的 `.vcxproj` 的 `PreprocessorDefinitions` 只有
+> `_WIN32;_DEBUG;_WINDOWS;_USE_32BIT_TIME_T`，**完全沒有國別巨集**（實測 0 處）。
+>
+> ⇒ 這是全篇「以 TWHK 服務版為基準」的**根本前提**：
+> TWHK profile **無法從 repo 唯一決定**，必須假設建置時傳入了 `SERV_COUNTRY_TW` 或 `_HK`。
+> 任何「TWHK 下生效／不生效」的斷言都建立在這條外部假設上，應在方法論章節明講。
+
+> **2. `SERV_COUNTRY_JP` 會被無條件帶進 TWHK profile（若不處理）：**
+> 它在 `ServerDefine.h:4575` 位於 `#ifdef SERV_INT_INTERNAL` 區塊（:4569-4596），
+> 而 `SERV_INT_INTERNAL` 同樣只能由建置參數傳入。若工具只做「掃 `#define` 不看區塊」，
+> 會同時把 JP 與 TWHK 判成活 ⇒ 兩個國別分支一起生效，判斷失真。
+> 正確做法是判定 `SERV_INT_INTERNAL` 未定義後再排除 JP。
 
 | 指標 | 數量 |
 |---|---|

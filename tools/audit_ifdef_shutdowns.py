@@ -56,6 +56,16 @@ def load_profile():
             else:
                 defined.discard(name)
                 where[name] = (f, n, ln.strip())
+
+    # ⚠️ 輪次 28 修正兩個會讓 TWHK profile 失真的問題：
+    # (1) ServerDefine.h:4575 的 `#define SERV_COUNTRY_JP` 位於
+    #     `#ifdef SERV_INT_INTERNAL` 區塊內（:4569-4596）。TWHK 服務版不會定義
+    #     SERV_INT_INTERNAL，所以 JP 必須排除；否則 JP 與 TWHK 會同時生效。
+    # (2) ServerDefine.h:4601-4604 的派生規則：TW 或 HK 會自動定義 TWHK。
+    defined.discard('SERV_COUNTRY_JP')
+    if 'SERV_COUNTRY_TW' in defined or 'SERV_COUNTRY_HK' in defined:
+        defined.add('SERV_COUNTRY_TWHK')
+
     return defined, where
 
 
