@@ -72,18 +72,35 @@
 ### 2.1 `KEvent`：伺服器內部訊息單位
 
 ```cpp
+// KncWX2Server/Common/Event.h:35-53
 struct KPerformerInfo {
-    DWORD              performerID;   // 目標 Actor 的 Performer ID
-    std::set<UidType>  memberUID;     // 群組成員（房間/隊伍廣播）
+    enum { MAX_UID_NUM = 2000 };
+    DWORD              m_dwPerformerID;   // 目標 Actor 的 Performer ID
+    // …
+protected:
+    std::set<UidType>  m_setUID;          // 群組成員（房間/隊伍廣播）
 };
 
+// Event.h:101-109
 class KEvent {
-    KPerformerInfo  m_kPerformerInfo;
-    UidType         m_anTrace[2];     // 來源追蹤：[0] 首送者、[1] 末送者
-    u_short         m_usEventID;      // EventID_*.h 中的列舉
-    KSerBuffer      m_kbuff;          // 序列化後的封包內容
+    KPerformerInfo      m_kDestPerformer;  // ★ 不是 m_kPerformerInfo
+    UidType             m_anTrace[2];      // 來源追蹤：[0] 首送者、[1] 末送者
+    unsigned short      m_usEventID;       // EventID_*.h 中的列舉
+    KSerBuffer          m_kbuff;           // 序列化後的封包內容
 };
 ```
+
+> 🚨 **輪次 57 更正：上面三個欄位名原本全寫錯。**
+>
+> | 原寫 | 實際（`Event.h`） |
+> |---|---|
+> | `m_kPerformerInfo` | **`m_kDestPerformer`**（`:101`） |
+> | `performerID` | **`m_dwPerformerID`**（`:43`） |
+> | `memberUID` | **`m_setUID`**（`:52`，且是 `protected`） |
+>
+> ⇒ 這三個名字在整個 repo **都不存在**。若重寫時照這份文件命名，
+> 與 `Event.cpp` 的 `SERIALIZE_DEFINE_PUT` 對不上（那裡用的是 `m_kDestPerformer`）。
+> `03_packets.md` §5 用的是正確名字，**本卷是唯一寫錯的地方** — 典型的手抄漂移。
 
 派送規則（`KncWX2Server/Common/Event.cpp`）：
 
@@ -358,6 +375,28 @@ FieldManager:AddFieldInfo {
 | 13 | `HittedCount` | `m_ucHittedCount` | `UCHAR` | 被擊次數 |
 | 14 | `NumOfDeBuff` | `m_ucNumOfDeBuff` | `UCHAR` | debuff 數 |
 | 15 | `RelativePos` | `m_dwRelativePos` | `DWORD` | **16 個單位 × 2 bit 的「左右方位」位元圖**（見下） |
+
+> ✅ **輪次 57 逐值驗證 `X2Lib/X2UDPPacket.h:237-315`**：
+> 16 個 bit 的遮罩常數 `eUnitUserSync_DataField_* = (1 << 0) … (1 << 15)`
+> **與上表一一對應、完全無誤**；欄位型別也全部吻合
+> （`m_usPosX/Z` = `USHORT`、`m_fPosY` = `float`、`m_fNowHp/Mp` = `float`、
+> `m_usRandomTableIndex` = `USHORT`、`m_dwRelativePos` = `DWORD`）。
+>
+> 🆕 **文件漏了一個關鍵事實：bit 15（`RelativePos`）是「無條件生效」的。**
+>
+> 原始碼裡 bit 15 與 `m_dwRelativePos` 都被
+> `//#ifdef  X2OPTIMIZE_USER_USER_PUSH_PASS_SYNC` 包住，看起來像是條件編譯。
+> **但那兩個 `#ifdef` 前面都有 `//`** —— 而 `X2OPTIMIZE_USER_USER_PUSH_PASS_SYNC`
+> 本身也是 `//#define`（`KTDXLIB/KTDX.h:289`，註解掉）。
+>
+> ⇒ **`//#ifdef` 是註解，`#endif` 也是註解 ⇒ 中間的程式碼永遠參與編譯。**
+> 所以 **16 個 bit 全部有效、`m_dwRelativePos` 一定存在**。
+>
+> ⚠️ 重寫時若把 `//#ifdef` 當成真的條件編譯而「跳過」那一段，
+> 會少掉 bit 15 與 4 bytes 的欄位。**這是本卷最容易誤讀的 4 行。**
+>
+> 📌 同族陷阱第 5 次：R47 `//_ENUM`、R53「集合 1」、R55 `S_DEFENCE`、
+> R56 `SERV_*` 的 75 vs 47 —— 全部都是「**`//#ifdef` 不是 `#ifdef`**」。
 
 ⚠️ **⚠️ 三個「規格書常寫錯」的地方**：
 

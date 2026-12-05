@@ -1747,6 +1747,72 @@ R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:27
 | `MAX_PACKET_SIZE` 死碼 ↔ `else if` 位置 | ✅ |
 | `tagging=false` ↔ `ReadAndCheckTag` 短路 | ✅ |
 
+### 3.1w 輪次 57：`01` 架構卷覆核 —— 1 項錯誤（欄位名）+ 1 項重大遺漏
+
+`01_architecture.md` 是總覽卷，大量引用他卷數字 —— 本輪驗證它**沒有**出現
+`5,306`／`REACT_TYPE 24` 那類殘留（這點是好消息）。
+
+#### (a) ✅ 全部吻合（A 級）
+
+| 節 | 斷言 | 實測 |
+|---|---|---|
+| §1.2 | `SC_GAME 0x200`／`SC_CENTER 0x300`／mask `0xF00`／`ST_SAME_SERV_GROUP 0x1000` | 與 R53 驗證的 `KncSend.h` 一致 ✅ |
+| §2.3 | `m_fConstElapsedTime = 1.0f/85.0f`（85 Hz） | `KTDXApp.cpp:333` ✅ |
+| §2.3 | `P_LServerSimLayerTickLog_INS` | 3 個 `*LogDBThread.cpp` 都有 ✅ |
+| §3.1 | `X2_STATE` 值 0–26（含 `XS_PVP_RESULT`=12 在 `DUNGEON_GAME` 之後） | `X2Main.h:756-790` **逐值吻合** ✅ |
+| §5.2 | `FieldData.lua` `VMI_RUBEN` 的 9 個數字 | `NUM_X=4/NUM_Y=1/NUM_Z=1/SIZE 1500,800,1500/MIN 655,58,-682/MAX 4988,593,682` **全部逐字** ✅ |
+| §5.3 | `KDYNAMIC_UNIT_USER_SYNC` 在 `X2UDPPacket.h:237` | ✅ |
+| §5.3 | 16 個 bit 遮罩 `1<<0 … 1<<15` | **逐項一一對應** ✅ |
+| §5.3 | 欄位型別（`m_usPosX/Z`=USHORT、`m_fNowHp/Mp`=float、`m_dwRelativePos`=DWORD…） | 全部吻合 ✅ |
+| §5.4 | `count` 上限 255 | `X2FrameUDPPack.cpp:179` `< 255` ✅ |
+| §5.4 | `dataSize` 最高位 = 壓縮旗標 `0x8000` | `:98`、`:201`、`:388` ✅ |
+| §8 | 32,768 / 15 s / 173 KOM / 150 檔 | 與 `04`/`02` 的已驗值一致 ✅ |
+
+#### (b) 🚨 錯誤：§2.1 的三個欄位名在 repo 內**完全不存在**
+
+| 原寫 | 實際（`Event.h`） | 全 repo 命中數 |
+|---|---|---|
+| `m_kPerformerInfo` | **`m_kDestPerformer`**（`:101`） | **0** |
+| `performerID` | **`m_dwPerformerID`**（`:43`） | **0** |
+| `memberUID` | **`m_setUID`**（`:52`，`protected`） | **0** |
+
+⇒ 若照本卷命名重寫，會與 `Event.cpp` 的 `SERIALIZE_DEFINE_PUT` 對不上。
+`03_packets.md` §5 用的是**正確**名字 —— **本卷是唯一寫錯的地方**，典型的手抄漂移。
+
+#### (c) 🆕 重大遺漏：bit 15（`RelativePos`）是**無條件生效**的
+
+原始碼裡 bit 15 與 `m_dwRelativePos` 都被
+`//#ifdef  X2OPTIMIZE_USER_USER_PUSH_PASS_SYNC` 包住，**看起來**是條件編譯。
+但那兩個 `#ifdef` **前面都有 `//`**，而 `X2OPTIMIZE_USER_USER_PUSH_PASS_SYNC`
+本身也是 `//#define`（`KTDXLIB/KTDX.h:289`）。
+
+⇒ **`//#ifdef` 是註解、`#endif` 也是註解 ⇒ 中間程式碼永遠參與編譯。**
+**16 個 bit 全部有效、`m_dwRelativePos` 一定存在。**
+
+⚠️ 重寫時若把它當真的條件編譯而跳過，會少掉 bit 15 與 4 bytes 欄位。
+
+#### (d) 🔑 同族陷阱第 5 次
+
+| 輪次 | 陷阱 |
+|---|---|
+| R47 | `//_ENUM` 行數 vs 生效 `_ENUM` |
+| R53 | `audit_event_scale` 的「集合 1」含 `//` 註解行 |
+| R55 | `TradeFSM` 的 `S_DEFENCE` 只在 `//#ifdef` 行 |
+| R56 | `grep SERV_*` 得 75，實際 47 |
+| **R57** | **`//#ifdef … //#endif` 包住的程式碼是「無條件生效」** |
+
+⇒ 這五次全部是同一件事：**`//#ifdef` 不是 `#ifdef`，它是註解。**
+反過來說，**被 `//#ifdef` 包住的程式碼「一定」會編譯**，這比「不編譯」更容易誤判。
+
+#### (e) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| 三個錯誤欄位名全 repo 命中數 | 0 / 0 / 0 ✅ |
+| §5.3 的 16 個 bit ↔ `eUnitUserSync_DataField_*` | 逐一對應 ✅ |
+| `VMI_RUBEN` 9 個數字 ↔ `FieldData.lua:12-31` | 逐字 ✅ |
+| `0x8000` 旗標 ↔ 讀取端 `bCompressed = (*pwSize & 0x8000) != 0`（`:388`） | ✅ |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1923,7 +1989,7 @@ R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:27
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 102 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 103 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -2029,6 +2095,7 @@ R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:27
 | 100 | `07` §4.3 | `KCnProxy`→CenterServer、`KGSProxy`→LoginServer | 實際 `GameServer/`、`GameClient/`；兩台「被連線」的伺服器無任何 Proxy | `ls */*Proxy*` | 欄位語意含糊導致誤讀 |
 | 101 | `02` §13 | `TWHK_2014_03` 清單含 `SERV_SEPARATE_NET_ERROR`、`SERV_UNITED_SERVER_EU` | 兩者 TWHK **都沒有**（EU 專屬 / BR·CN·EU·ID·IN 專屬） | `grep define` 各 `ServerDefine_*.h` | 手抄旗標清單混入別國旗標 |
 | 102 | `03` §5.2（R53 我自己寫的） | 「`SERV_SEPARATE_NET_ERROR` 只在 3 個檔」 | 實際 **5 個**（含 `_ID.h:276`、`_IN.h:174`） | 全 repo `grep define` | 結論不變，數字更正 |
+| 103 | `01` §2.1 | `KPerformerInfo` 欄位 `performerID`／`memberUID`；`KEvent` 成員 `m_kPerformerInfo` | 實為 `m_dwPerformerID`／`m_setUID`／`m_kDestPerformer`；**三個舊名全 repo 命中 0** | `Event.h:43,52,101` | 手抄漂移，與 `Event.cpp` 對不上 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 
