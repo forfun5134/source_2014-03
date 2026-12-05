@@ -1680,6 +1680,73 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 | `149` ↔ `find -maxdepth 1` | ✅ |
 | `CenterServer`/`LoginServer` 無 Proxy | ✅ 兩處都只有 TBB |
 
+### 3.1v 輪次 56：`02` 協定卷覆核 —— 1 項重大 + 1 項前輪遺漏
+
+#### (a) ✅ 大量吻合（A 級，逐字對照原始碼）
+
+| 節 | 斷言 | 實測 |
+|---|---|---|
+| §2 | 整數**大端**（`HTON_I16/I32`） | `ByteOrder.h:19-20` `HOST=LITTLE`/`NET=BIG` ⇒ 走 swap 分支 ✅ |
+| §2 | `wchar_t` 單值**不做位元組序轉換** | 文件說明與 `WriteBytes` 一致 ✅ |
+| §2 | 實務上皆 `tagging = false` | `ReadAndCheckTag` 在 `!m_tagsEnabled` 時**直接回 true、不讀 byte**（`Serializer.cpp:381-385`）；全 repo 的 `BeginWriting`/`BeginReading` **無一傳 `true`** ✅ |
+| §3 | `wstring` 讀取檢查 `size % 2 != 0` → 失敗 | `Serializer.cpp:321-322` ✅ |
+| §5 | `KEvent` 只有 **5 個 `Put`** | `Event.cpp:113-120` 逐字 ✅ |
+| §5 | `KSerBuffer` 在 `len == 0` 時**不寫** `m_bCompress` | `SerBuffer.cpp:55-60` 逐字 ✅ |
+| §5 | `UidType = __int64`（8 B）`KncUidType.h:3` | 兩份都存在 ✅ |
+| §6 | `SpiType = unsigned short` | `SecureTypedef.h` ✅ |
+| §6 | 6 個常數（AUTH/CRYPTO/IV/ICV/Block/MaxExtraPad）| `SecurityAssociation.h:24-63` 全部吻合 ✅ |
+| §6 | `padBytes = 8 - ((payloadLen+1) % 8)`，範圍 1..8 | `SecureBuffer.cpp:396` 逐字 ✅ |
+| §6 | `nRand = 0`、`GetRandomGenerator()` 被註解 | `SecureBuffer.cpp:400` 逐字 ✅ |
+| §7 | `usPacketLen` 用**原生 LE**、無下界檢查 | `Session.cpp:31-40` 逐字 ✅ |
+| §8 | `MAX_PACKET_SIZE = 32768`（16384/65536 註解） | `Overlapped.h:2-4` ✅ |
+| §8 | 心跳 15,000 ms 僅 Proxy 端 | `Session.cpp:305-310` ✅ |
+| §8 | zombie 60,000 ms | `Session.cpp:329`、`:350`（**兩處**）✅ |
+| §8 | 「`usPacketLen > MAX_PACKET_SIZE` 是死碼」 | `Session.cpp:88` 是 `else if`，接在 `if(m_dwLeft>=usPacketLen)` 後 ⇒ 條件恆假 ✅ |
+| 附錄A | TWHK 檔覆寫 **47** 個相異 `SERV_*` | 手算 + `audit_serv_flags.py` 都是 **47** ✅ |
+| §13 | 892 這個數字 | 工具原文「742 無口徑支撐，最接近的是 892」✅ |
+
+#### (b) 🚨🚨 重大錯誤：§13 的 `TWHK_2014_03` 旗標清單混入兩個非 TWHK 旗標
+
+清單裡有 **`SERV_SEPARATE_NET_ERROR`** 與 **`SERV_UNITED_SERVER_EU`**：
+
+| 旗標 | 定義處 | TWHK 有？ |
+|---|---|---|
+| `SERV_UNITED_SERVER_EU` | **只有** `ServerDefine_EU.h:80` | ❌ |
+| `SERV_SEPARATE_NET_ERROR` | `_BR.h:856`、`_CN.h:347`、`_EU.h:235`、`_ID.h:276`、`_IN.h:174` | ❌ |
+
+⇒ 已從清單移除。
+
+🔗 **與 R53 交叉驗證**：R53 從 `NetError.h` 的分支推論「TWHK 不開
+`SERV_SEPARATE_NET_ERROR`」；本輪從**旗標定義處**獨立驗證，**兩條路徑同一結論**。
+
+🔑 **錯誤根源**：`TWHK_2014_03` 是**手寫的旗標集合**，不是從
+`ServerDefine_TWHK.h` 抽取的。手抄清單會混入「看起來相關但屬於別國」的旗標。
+**重寫時應由工具自動產生，不要手抄。**
+
+#### (c) ⚠️ 前輪遺漏更正：`SERV_SEPARATE_NET_ERROR` 是 5 個檔，不是 3 個
+
+R53 寫「只在 3 個檔（BR/CN/EU）」，實際 **5 個**（多了 `_ID.h:276`、`_IN.h:174`）。
+**結論不變**（TWHK 仍不在其中），但數字已更正，`03` §5.2 同步。
+
+#### (d) 🔑 本輪的計數陷阱（第 4 次同族）
+
+驗證「47」時，`grep -oE "SERV_[A-Z0-9_]+"` 對 TWHK 檔得到 **75**
+（連 `//#define` 註解行、`#undef`、`#ifdef` 引用都算）。
+正確做法「只取未註解 `#define`」→ 49 行 → 去重 **47**
+（重複 2 個：`SERV_NEW_ONE_PIECE_AVATAR_SLOT`、`SERV_REMOVE_SEAL_COUNT_DECREASE`）。
+
+⇒ **同族陷阱第 4 次**（R47 `//_ENUM`、R53「集合 1」、R55 `S_DEFENCE`、R56 本項）：
+**`grep` 字面值必然抓到註解，計數前必須剝註解。**
+
+#### (e) 交叉驗證
+
+| 檢驗 | 結果 |
+|---|---|
+| 47 ↔ 手算 ↔ `audit_serv_flags.py` | 三者一致 ✅ |
+| TWHK 不開 `SERV_SEPARATE_NET_ERROR` ↔ R53 的 `NetError.h` 推論 | 兩路徑一致 ✅ |
+| `MAX_PACKET_SIZE` 死碼 ↔ `else if` 位置 | ✅ |
+| `tagging=false` ↔ `ReadAndCheckTag` 短路 | ✅ |
+
 ### 3.2 資料庫（`08`）
 
 | 斷言 | 值 | 等級 | 備註 |
@@ -1856,7 +1923,7 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 **A 類 = 已證實錯誤**（有工具輸出、可重跑、已改文件）；
 **B 類 = 無法證實／內部不一致**（有疑慮但 repo 不足以裁決，只能標記）。
 
-### 4.5.1 A 類：已證實錯誤（共 100 項，全部已修正）
+### 4.5.1 A 類：已證實錯誤（共 102 項，全部已修正）
 
 | # | 卷 | 位置 | 舊值 | **正確值** | 工具 | 錯誤性質 |
 |---|---|---|---|---|---|---|
@@ -1960,6 +2027,8 @@ enum ENUM_SERVER_EVENT_ID { E_SERVER_EVENT_ID_BEGIN = EGS_CLIENT_EVENT_ID_END, #
 | 98 | `07` §2.1 | `SetPublisherBillingConnectType(PBCT_DB)` | **`PBCT_UNUSUAL`**（`config_gs_TW_SERVICE.lua:48`） | 逐行核對 | R48 同錯誤殘留，**更正未傳播第 2 次** |
 | 99 | `07` §6.5 | `ServerSNMaker` 列在 GlobalServer | 只在 `ChannelServer`/`GameServer`；GlobalServer 只有 `ServerSNManager` | `ls` + `find` | 近名檔案歸屬錯 |
 | 100 | `07` §4.3 | `KCnProxy`→CenterServer、`KGSProxy`→LoginServer | 實際 `GameServer/`、`GameClient/`；兩台「被連線」的伺服器無任何 Proxy | `ls */*Proxy*` | 欄位語意含糊導致誤讀 |
+| 101 | `02` §13 | `TWHK_2014_03` 清單含 `SERV_SEPARATE_NET_ERROR`、`SERV_UNITED_SERVER_EU` | 兩者 TWHK **都沒有**（EU 專屬 / BR·CN·EU·ID·IN 專屬） | `grep define` 各 `ServerDefine_*.h` | 手抄旗標清單混入別國旗標 |
+| 102 | `03` §5.2（R53 我自己寫的） | 「`SERV_SEPARATE_NET_ERROR` 只在 3 個檔」 | 實際 **5 個**（含 `_ID.h:276`、`_IN.h:174`） | 全 repo `grep define` | 結論不變，數字更正 |
 
 ### 4.5.2 B 類：無法證實／內部不一致（共 15 項，**未改動，僅標記**）
 

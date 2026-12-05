@@ -697,6 +697,28 @@ export const KItemInfo = struct('KItemInfo', {
 ### 13. 版本旗標的處理
 
 舊碼以 **892 個 `SERV_*`** 巨集切換欄位（輪次 26 更正：原寫 742，見 `tools/audit_serv_flags.py`），造成**同一 EventID 有多種位元佈局**。
+
+> 🚨🚨 **輪次 56 重大更正：上面的 `TWHK_2014_03` 清單原本含
+> `SERV_SEPARATE_NET_ERROR` 與 `SERV_UNITED_SERVER_EU`，這兩個 TWHK 都沒有。**
+>
+> | 旗標 | 定義處 | TWHK 有？ |
+> |---|---|---|
+> | `SERV_UNITED_SERVER_EU` | **只有** `ServerDefine_EU.h:80` | ❌ |
+> | `SERV_SEPARATE_NET_ERROR` | `ServerDefine_BR.h:856`、`_CN.h:347`、`_EU.h:235`、`_ID.h:276`、`_IN.h:174` | ❌ |
+>
+> ⇒ 已從清單移除。
+>
+> 🔗 **與 R53 的關聯**：R53 從 `NetError.h` 的分支推論出「TWHK 不開
+> `SERV_SEPARATE_NET_ERROR`」，本輪從旗標定義處**獨立驗證**了同一結論
+> —— 兩條不同路徑得到相同答案。
+>
+> ⚠️ **同時更正 R53 的一個遺漏**：R53 寫「只定義在 3 個檔（BR/CN/EU）」，
+> 實際是 **5 個**（多了 `ServerDefine_ID.h:276`、`ServerDefine_IN.h:174`）。
+> **不影響 R53 的結論**（TWHK 仍不在其中），但數字要改。
+>
+> 🔑 **這個錯誤的教訓**：`TWHK_2014_03` 這個 profile 是**手寫的旗標集合**，
+> 不是從 `ServerDefine_TWHK.h` 抽取的。**手寫清單會混入「看起來相關但其實屬於別國」的旗標。**
+> 重寫時應**由工具從 TWHK 的巨集定義自動產生**，不要手抄。
 新系統以「**協定版本（ProtoVersion）**」表示一組旗標快照：
 
 ```ts
@@ -710,8 +732,8 @@ export const TWHK_2014_03: ProtoProfile = { name: 'TWHK_2014_03', flags: new Set
   'SERV_BATTLE_FIELD_BOSS', 'SERV_REFORM_THE_GATE_OF_DARKNESS', 'SERV_TITLE_DATA_SIZE',
   'SERV_LIMITED_DUNGEON_PLAY_TIMES', 'SERV_UNIT_WAIT_DELETE', 'SERV_PC_BANG_TYPE',
   'SERV_SKILL_NOTE', 'SERV_SKILL_PAGE_SYSTEM', 'SERV_SERVER_BUFF_SYSTEM',
-  'SERV_KEVENT_FROM', 'SERV_SEPARATE_NET_ERROR', 'SERV_SERVER_ROLL_TYPE',
-  'SERV_PRIVATE_IP_SERVER_NETWORKING', 'SERV_UNITED_SERVER_EU',
+  'SERV_KEVENT_FROM', 'SERV_SERVER_ROLL_TYPE',
+  'SERV_PRIVATE_IP_SERVER_NETWORKING',
   'SERV_DUNGEON_OPTION_IN_LUA', 'SERV_DUNGEON_REQUIRE_ITEM_LEVEL',
   'SERV_NEW_DEFENCE_DUNGEON', 'SERV_PVP_REMATCH', 'SERV_INTEGRATE_THE_CHANNEL_INFO',
   'SERV_CHECK_RECV_BUFFER_FULL', 'SERV_DISCONNECT_LOG_FOR_SENDBUFFERFULL',
@@ -894,7 +916,25 @@ Client                                    Server
 
 ## 附錄 A：TWHK 服務版關鍵旗標（節錄）
 
-完整清單可從 `KncWX2Server/Common/OnlyGlobal/ServerDefine/ServerDefine_TWHK.h` 與各 `Always_*.h` 抽取；**全量聯集為 892 個**（輪次 26 更正：原寫 742，無口徑支撐；TWHK 檔本身只覆寫 47 個相異 `SERV_*`）。
+完整清單可從 `KncWX2Server/Common/OnlyGlobal/ServerDefine/ServerDefine_TWHK.h` 與各 `Always_*.h` 抽取；
+**全量聯集為 892 個**（輪次 26 更正：原寫 742，無口徑支撐；TWHK 檔本身只覆寫 47 個相異 `SERV_*`）。
+
+> ✅ **輪次 56 驗證這兩個數字**：
+>
+> | 口徑 | 結果 | 對照文件 |
+> |---|---|---|
+> | TWHK 檔**未註解**的 `#define SERV_*` **相異名** | **47** | ✅ 精確吻合 |
+> | 其中**行數**（含重複） | 49 | — |
+> | 全 repo 所有 `.h` 的 `#define SERV_*` 相異名 | **893** | ≈ 892（差 1，可能是掃描範圍差一個檔） |
+>
+> 📌 **`47` 的陷阱**：`grep -oE "SERV_[A-Z0-9_]+" ` 對同一檔會得到 **75**
+> （因為它連 **`//#define` 註解行**、`#undef`、`#ifdef` 的引用都算進去）。
+> 正確做法是「只取未註解的 `#define`」→ 49 行 → 去重 **47**。
+> 重複的 2 個是 `SERV_NEW_ONE_PIECE_AVATAR_SLOT` 與 `SERV_REMOVE_SEAL_COUNT_DECREASE`
+> （同檔被 `#define` 兩次）。
+>
+> 🔑 **又是同一族陷阱**（R47 `//_ENUM`、R53「集合 1」、R55 `S_DEFENCE`）：
+> **`grep` 字面值必然抓到註解裡的東西，計數前必須先剝註解。**
 
 以下為**影響 wire format** 的旗標（必須納入 `ProtoProfile`）：
 

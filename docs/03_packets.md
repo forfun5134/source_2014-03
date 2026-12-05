@@ -1065,8 +1065,9 @@ namespace NetError {
 > #endif
 > ```
 >
-> 而 **`SERV_SEPARATE_NET_ERROR` 只在 3 個檔案定義**：
-> `ServerDefine_BR.h:856`、`ServerDefine_CN.h:347`、`ServerDefine_EU.h:235`。
+> 而 **`SERV_SEPARATE_NET_ERROR` 只在 5 個檔案定義**：
+> `ServerDefine_BR.h:856`、`_CN.h:347`、`_EU.h:235`、`_ID.h:276`、`_IN.h:174`
+> ⚠️ **輪次 56 更正**：本段原寫「3 個檔案」（漏了 `_ID.h` 與 `_IN.h`）。TWHK 仍不在其中，**結論不變**。
 > **`ServerDefine_TWHK` 相關的定義處完全沒有它。**
 >
 > ⇒ **TWHK 服務的 `NetError` 是 1,366 個錯誤碼，不是 1,406。**
