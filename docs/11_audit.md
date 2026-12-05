@@ -39,6 +39,8 @@
 | `tools/audit_event_scale.py` | EventID 槽 vs `DECL_PACKET` 封包實作兩個集合 | `00` §8（輪次 26 新增） |
 | `tools/audit_asset_counts.py` | `.lua` / `.kom` 計數與互斥分割斷言 | `04` §7（輪次 25 新增） |
 | `tools/_repo_walk.py` | 共用走訪器，統一排除 `.git/.svn/__pycache__/.vs` 等 | §1.1（輪次 29 新增） |
+| `tools/audit_excel_dims.py` | `05` §10.1 全部 Excel sheet 維度（**92 項全數相符**） | `05` §10（輪次 30 新增） |
+| `tools/audit_vba_unicodeflag.py` | VBA `BeginFile` 的 `UnicodeFlag`（解 `vbaProject.bin`；21 個 0 / 1 個 −1） | `05` §1.1(c)（輪次 30 新增） |
 | `tools/expand_performer_id.py` | `ePerformerID` 全部 84+1 個 `PI_*` 的實際值與 `SC_`/`PC_`/`ST_` 拆解 | `07` §5.3 |
 | `tools/audit_server_routing.py` | **4 種出口 × 5 種分派函式 × 5 種巨集語法 × include 展開**的完整路由表 | `07` §5A |
 | `tools/audit_server_routing.py --mentions` | 「無路徑訊息」在 EventID 之外是否還有殘留程式碼（**約 4.5 分鐘**） | `03` §8.1.6 |
@@ -379,6 +381,15 @@ repo 含 **687 個 `.svn/` 目錄、1,780 個中繼檔**（全部被 git 追蹤�
 | `08` §3.9.1「31 個 `*DBThread.cpp`」 | ✅ **輪次 27 修正命述**：檔數 31 **正確**，錯的是「都是 `*DBThread.cpp`」。實為 25 個 `*DBThread.cpp`（合計 1,941）+ 6 個他檔（66）。⚠️ 本輪曾誤判為「38」，係把含 0 次的檔案重複計入，已撤回 |
 | `08` 三套「活呼叫」口徑（715/489、700/482、703/483） | ⚠️ **輪次 27 已建立口徑表**（§3.9.1）。C 組 703/483 為早期工具輸出、**無法用現行工具重現**，已標為作廢；A 組 715/489 為 B 級歷史量測 |
 | `08` §3.9.2 `P_` 249 與 §3.10.8 `P_` 251 | ⚠️ **輪次 27 已標為口徑差異**，但實測顯示 `DO_QUERY ⊂ exec`（778 vs 773，差集為 0），故 2 個差額**來自 `#ifdef` 判定而非「巨集多抓」**，目前無法判定誰對 |
+| `05` §1.1(c) `UnicodeFlag` 0／−1 分組 | ✅ **輪次 30 重大更正**：原文列 12 個函式「6 個 0 / 6 個 −1」，實測（`tools/audit_vba_unicodeflag.py` 解 VBA 原始碼）為 **21 個 0 / 1 個 −1**；原文列為 −1 的 6 個**全部是 0**，唯一 −1 的 `GenerateCodeString_Click` 原表沒提 |
+| `05` §10.1 Excel 維度（約 60 個數字） | ✅ **輪次 30 實測 92 項全部相符**（`tools/audit_excel_dims.py`，用 openpyxl/xlrd 直讀） |
+| `05` §10 `NewSkillTreeTable` 角色 sheet 數 | ✅ **輪次 30 修正 16 → 15**（18 個 sheet 扣掉 Menu/SkillEnum/SkillTable） |
+| `05` §10 `.mdb`／`.accdb` 個數 | ✅ **輪次 30 修正 6 → 8**（表頭與同句列出的 8 個檔名自相矛盾） |
+| `05` §10 `ScriptData` 30 檔組成 | ✅ 實測 12 xls + 3 xlsx + 6 xlsm + 7 mdb + 1 accdb + 1 txt = **30**，正確 |
+| `05` §10 `StatTable.lua` | ✅ 4,406 行 / **4,198 筆 `SetUnitStat`**，完全正確 |
+| `05` §10 `SkillTable` 1,410 / 141 | ✅ 實測 1,412×31、有 ID 1,410 列、唯一 ID **141**，完全正確 |
+| `05` §2 `RegScriptName` 100 / 64 / 36 | ✅ 實測相異 **100**、在 `ServerResource/` **64**、不在 **36**，完全正確 |
+| `05` §11 `STR_ID` 30,536 且「無缺號」 | ✅ 實測 13 個 `StringID_def*.h` 聯集 **30,536**（含 `EMPTY`）；`STR_ID_0`…`STR_ID_30534` 共 30,535 個編號，**缺號 0**，完全正確 |
 | `08` §3.9.4 `%s` 分佈表 507 | ✅ **輪次 27 修正為 623**，10 列**全部偏低**（`CnLogDBThread` 26→48 近一倍）。原表內部自洽（相加=507）卻整體錯誤，是最難察覺的一類；「有消毒/無消毒」同步 107/400→**132/491（78.8%，比例幾乎不變）** |
 | `08` §3.10.3 `DO_QUERY_NO_PROFILE` 90 | ✅ **輪次 27 修正為 88**（嚴格口徑）；寬鬆口徑為 108。`DO_QUERY` 1,793 與 `NO_ARG` 106 **完全正確** |
 | `08` §3.10.5 活呼叫 703 / 相異 SP 483 | ✅ **輪次 27 改為 700 / 482**（比率同步 98.9%→**99.3%**、46.8%→**46.9%**）。註：分子 695 本身無工具可重跑，屬 B 級 |

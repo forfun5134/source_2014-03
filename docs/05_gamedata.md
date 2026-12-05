@@ -108,10 +108,39 @@ End Function
 
 **（c）編碼不一致：`UnicodeFlag` 0 與 −1 混用**
 
-| 呼叫 | `UnicodeFlag` | 實際編碼 |
+| 呼叫 | `UnicodeFlag` | 實際編碼 | 函式數 |
+|---|---|---|---|
+| 幾乎全部匯出器（見下方完整清單） | **0** | ANSI（CP949） | **21** |
+| 僅 `StringTableGeneral.xlsm` 的 `GenerateCodeString_Click` | **−1** | **UTF-16LE** | **1** |
+
+⚠️ **輪次 30 重大更正**。原文把這 12 個函式分成「6 個 0 / 6 個 −1」，但用
+`tools/audit_vba_unicodeflag.py`（解 `xl/vbaProject.bin` 的 VBA 原始碼）實測：
+
+- **21 個呼叫用 `0`，只有 1 個用 `−1`**；
+- 原文列為 **`−1` 的 6 個**（`AttribEnchantItem_Click`、`OptionItemData_Click`、
+  `SocketItemTable_Click`、`RandomItem_Client_Click`、`RandomItem_Server_Click`、
+  `ManufactureItem_Click`）**實測全部是 `0`**。
+- 唯一真正用 `−1` 的是 `StringTableGeneral.xlsm::GenerateCodeString_Click`，
+  而它原表根本沒提到。
+
+⇒ **「0 與 −1 混用」這個現象本身成立**（確實有兩種），
+但**成員歸類幾乎完全相反**，原文那 6 個 `−1` 的例子全錯。
+
+> ⚠️ **驗證陷阱**：VBA 的呼叫語法**沒有括號** —— `BeginFile ScriptFile, 0`。
+> 用 `BeginFile\s*\(` 的正則會**全部漏抓**（本輪初版就因此誤判為「無明確數值呼叫」）。
+> 且 VBA 原始碼在 `vbaProject.bin` 內是**壓縮**的，直接 `grep` 二進位也找不到。
+
+**完整清單（22 個呼叫點）**：
+
+| 檔案 | 函式 | flag |
 |---|---|---|
-| `Item_Click`、`SetItem_Click`、`ItemExchangeTable_Click`、`ManufactureResultTable_Click`、`NPCExtraAbility_Click`、`AttribEnchantRequire_Click` | **0** | ANSI（CP949） |
-| `AttribEnchantItem_Click`、`OptionItemData_Click`、`SocketItemTable_Click`、`RandomItem_*_Click`、`ManufactureItem_Click` | **−1** | **UTF-16LE** |
+| `ComboTree.xlsm` | `button_click` | 0 |
+| `DropTable3.xlsm` | `DropTable_Click`、`StatisDropTable_Click`、`BattleFieldNpcDropTable_Click`、`BattleFieldStatisDropTable_Click` | 0 |
+| `HenirResult.xlsm` | `ArcadeResultTable_Click` | 0 |
+| `ItemTemplet.xlsm` | `Item_Click`、`SetItem_Click`、`ItemExchangeTable_Click`、`AttribEnchantRequire_Click`、`AttribEnchantItem_Click`、`OptionItemData_Click`、`SocketItemTable_Click`、`RandomItem_Client_Click`、`RandomItem_Server_Click`、`ManufactureItem_Click`、`ManufactureResultTable_Click`、`NPCExtraAbility_Click` | 0 |
+| `NewSkillTreeTable.xlsm` | `button_click` | 0 |
+| `StringTableGeneral.xlsm` | `GenerateEnum_Click`、`GenerateLua_Click` | 0 |
+| `StringTableGeneral.xlsm` | `GenerateCodeString_Click` | **−1** |
 
 但客戶端讀 Lua 時**明確要求 UTF-8**：
 
@@ -927,7 +956,7 @@ while ( 0.0f < fDropRateCopy ) {
 | `DropTable3.xlsm` | 4.1 MB | **11** | `DropGroup` **27,704×14**、`ItemDataSeet` **52,543×17**、`NpcDropTable` 1,860×80、`HenirNpcDropTable` 755×80、`ExtraStageNpcDropTable` 711×78、`BattleFieldNpcDropTable` 164×80、`StaticDropTable` 133×49、`BattleFieldStaticDropTable` 123×49 |
 | `HenirResult.xlsm` | 0.4 MB | **6** | `ItemID` **14,961×2**、`HenirItemGroup` 72×8、`HenirItemResult` **13×5**、`Config` 11×3 |
 | `ItemTemplet.xlsm` | 15.1 MB | **19** | `Item` **14,928×118**、`RandomItemGroup` 8,331×11、`ExchangeTable` 7,879×11、`ManufactureResultGroup` 4,712×4、`ManufactureTable` 2,182×16384、`SocketItem` 1,758×16383、`SpecialAbility` 1,569×16、`SetItem` 578×16、`SocketGroup` 968×6、`Ver.` 1,802×16、`Lua생성` 277×10（**全空**） |
-| `NewSkillTreeTable.xlsm` | 0.4 MB | **18** | `SkillTable` **1,412×31**、`SkillEnum` 315×13、16 個角色 sheet **各 43×20** |
+| `NewSkillTreeTable.xlsm` | 0.4 MB | **18** | `SkillTable` **1,412×31**、`SkillEnum` 315×13、**15 個**角色 sheet **各 43×20**、`Menu` 1×1 |
 | `StringTableGeneral.xlsm` | 0.2 MB | **3** | `StringTable` **2,614×16384**、`Tool` 1×1、`Sheet3` 1×1 |
 
 **`.xls`（10 個，無 VBA）**
@@ -955,8 +984,10 @@ while ( 0.0f < fDropRateCopy ) {
 | `NPC_Group.xlsx` | 0.7 MB | 6 | `INFO` 458×14、`Ruben` 654×30、`Elder` 741×36、`Besma` 917×40、`Aleta` 587×28、`경험치 개편 기획` 208×41 |
 | `QuestTable2.xlsx` | 1.0 MB | 5 | `Quest` **694×105**、`SubQuest` **815×22**、`링크 데이터 테이블` 15,141×13、`Sheet2` 814×4 |
 
-**`.mdb` / `.accdb`（6 個）**：`ExpTable.mdb`、`ItemTemplet.mdb`（8.0 MB）、`ItemTemplet.accdb`（1.9 MB）、
+**`.mdb` / `.accdb`（8 個）**：`ExpTable.mdb`、`ItemTemplet.mdb`（8.0 MB）、`ItemTemplet.accdb`（1.9 MB）、
 `NpcStat.mdb`、`PVPResultTable.mdb`、`StatTable.mdb`、`StringFilter.mdb`、`UnitTemplet.mdb`。
+
+> ⚠️ 輪次 30 更正：表頭原寫「6 個」，但同句已列出 **8 個檔名**，且實測（`find ScriptData` 篩 `*.mdb` 與 `*.accdb`）= **8**。表頭與清單自相矛盾。
 全部是 `Standard Jet DB`（`ItemTemplet.accdb` 例外，是 ACE）。
 
 ### 10.2 版本判定（哪一份才是權威）
