@@ -38,6 +38,7 @@
 | `tools/audit_gsuser_subsystems.py` | `KGSUser` 的分派量按 22 個子系統拆分，並求值 TWHK 條件編譯 | `07` §5A.4.2 |
 | `tools/audit_render_assertions.py` | 載入路徑、technique 落差、`.fx` 清單、render state 陣列 | `09` §3.1.2 |
 | `tools/audit_ifdef_shutdowns.py` | 無路徑訊息按 guard 巨集聚合；`--undef` 印出 37 條關閉清單；`--detail` 列事件明細 | `03` §8.1.7 |
+| `tools/expand_gsuser_workorders.py` | 把 `KGSUser` 的 7 個優先序組展開成完整 EventID 清單（`--count` 摘要、`--group Pn` 單組） | `07` §5A.4.3 |
 
 **重跑方式**（在 repo 根目錄）：
 
@@ -53,6 +54,7 @@ python3 tools/audit_server_routing.py --mentions   # 約 4.5 分鐘（需先跑 
 python3 tools/audit_gsuser_subsystems.py          # 約 15 秒
 python3 tools/audit_render_assertions.py          # 約 5 秒
 python3 tools/audit_ifdef_shutdowns.py            # 約 4 秒（--undef / --detail 另有輸出）
+python3 tools/expand_gsuser_workorders.py         # 約 1 秒（--count / --group P1）
 ```
 
 ⚠️ 這些工具都**寫死了 TWHK profile**
