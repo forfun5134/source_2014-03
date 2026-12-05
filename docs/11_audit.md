@@ -30,6 +30,7 @@
 | `tools/expand_eventid.py` | 3,384 個 EventID 的實際數值（含 include 插入位置與別名） | `03` §1.2.2 |
 | `tools/count_packets.py` | `DECL_PACKET`/`DECL_DATA` 的活/死分佈 | `03` §8.1.5 |
 | `tools/audit_event_coverage.py` | EventID × struct × handler × `_CASE` 改綁的四向對照 | `03` §8.1.5 |
+| `tools/audit_message_paths.py` | **4 條路徑**的聯集分類（含客戶端 `Handler_`），判別真死訊息 | `03` §8.1.6 |
 | `tools/extract_sp_contracts.py` | 483 支活 SP 的呼叫合約（參數數／順序／輸出欄位） | `08` §3.10 |
 
 **重跑方式**（在 repo 根目錄）：
@@ -39,6 +40,7 @@ python3 tools/expand_eventid.py
 python3 tools/count_packets.py
 python3 tools/audit_event_coverage.py      # 約 20 秒
 python3 tools/extract_sp_contracts.py
+python3 tools/audit_message_paths.py      # 約 17 秒
 ```
 
 ⚠️ 這四個工具都**寫死了 TWHK profile**
@@ -64,6 +66,24 @@ python3 tools/extract_sp_contracts.py
 
 ---
 
+## 2.5 輪次 16 修正：把「554 個沒 handler」重新分類
+
+| # | 先前寫的 | 實測 | 影響 |
+|---|---|---|---|
+| 11 | 「554 個 struct 有宣告但無 handler，可跳過」 | 那只涵蓋**一條**路徑。實際有 **4 條路徑**（伺服器 handler／伺服器發送端／客戶端 `Handler_`／客戶端註冊） | **高：誤判 2,651 個活訊息為可跳過** |
+| 12 | 未提客戶端路徑 | `X2Lib/` 有 **1,179 個 `Handler_*`** + **496 個 `AddServerPacket`**，且**前綴會剝除**（`EGS_` → `Handler_XXX`） | **高：整條路徑先前不存在於分析中** |
+
+**修正後的真實工作量**：
+
+| 分類 | 數量 |
+|---|---|
+| 有活路徑、必須實作 | **2,651**（多路徑 756 + 僅伺服器 1,451 + 僅發送端 444） |
+| 完全無路徑（保留空槽即可） | **729** |
+| ↳ 其中「有現成程式碼被 `#ifdef` 關掉」 | **637 ← 工作量紅利** |
+| ↳ 其中「連 struct 都沒有」 | **92** |
+
+---
+
 ## 3. 逐項證據等級
 
 ### 3.1 協定與封包（`02` / `03`）
@@ -78,7 +98,9 @@ python3 tools/extract_sp_contracts.py
 | 幽靈 guard 巨集 | 245（59 個） | **A** | 同上 |
 | `_CASE` 型別改綁 | 405 / 422（96.0%） | **A** | `tools/audit_event_coverage.py` |
 | struct + handler 都有 | 1,467 | **A** | 同上 |
-| 有 struct 無 handler | 554 | **A** | 同上 |
+| 有 struct 無 handler（**僅 handler 路徑**） | 554 | **A** | 同上｜⚠️ 不等於「死訊息」，見 §2.5 |
+| 有活路徑的訊息（4 條路徑聯集） | **2,651** | **A** | `tools/audit_message_paths.py` |
+| 完全無路徑的訊息 | **729**（637 有現成碼 / 92 無 struct） | **A** | 同上 |
 | `typedef` 別名訊息數 | 415 | **B** | 未全量重跑 |
 | 同檔兩份 `DECL_PACKET` | 17 組 | **C** | 只有抽驗 `EGS_SELECT_UNIT_ACK` |
 | `MAX_PACKET_SIZE` | 32,768 | **A** | 原始碼常數 |
@@ -159,9 +181,11 @@ python3 tools/extract_sp_contracts.py
    ⇒ 需要執行中的 SQL Server，`sys.sql_modules` 匯出。
    **這是整個重寫最大的單一未知。**
 
-2. **554 個「有 struct 無 handler」的訊息語意**（`03` §8.1.5）
-   ⇒ 無法從原始碼判斷「這是廢棄的，還是走別條路徑」。
-   建議做法：對照一份真實封包擷取（本 repo **無任何 pcap / 測試向量**）。
+2. ~~554 個「有 struct 無 handler」的訊息語意~~ → **輪次 16 已解決**
+   （`tools/audit_message_paths.py`：實際 2,651 個有活路徑、729 個真的無路徑）。
+   仍待補：那 **637 個被 `#ifdef` 關掉的訊息**，需要**每個功能的政策關閉原因**
+   （例如 `SERV_LOCAL_RANKING_SYSTEM` 是「2013-03-28 政策變更」），
+   這在原始碼裡只有零星註解，完整清單需人工考據。
 
 3. **405 處 `_CASE` 型別改綁的完整對照表**
    ⇒ 工具已能列出，但**每一筆的商業理由**要人工判定
