@@ -1055,6 +1055,184 @@ R17 口徑（分派點為準）   2,872 − 220 = 2,652
 ⇒ **不要再用「有幾個 handler」來估工作量**。用「有幾條活路徑」和「分派點是否存在」，
 並用 `audit_server_routing.py` 一次算出——它同時檢查 4 種出口、5 種分派函式、5 種巨集語法。
 
+#### 8.1.7 「為何被關掉」的完整考古：`ServerDefine_Global.h` 的 37 條 `#undef`
+
+§8.1.6 說 614 個無路徑訊息「打開巨集就能用」，但那句話無法執行 ——
+要先知道**是哪個巨集**、**為什麼關**、**什麼時候關**。
+
+權威證據是 `KncWX2Server/Common/OnlyGlobal/ServerDefine/ServerDefine_Global.h`：
+它的檔頭自己寫著 **「언데프 목록」（undef 清單）**，一被 include 就把下列 37 個巨集
+全部取消定義。⚠️ **這不是 TWHK 專屬** —— 它是 `SERV_GLOBAL_COMMON` 路徑下的共同檔，
+所以這 37 個功能在**所有海外版**都不存在，不只是台灣。
+
+重跑：`python3 tools/audit_ifdef_shutdowns.py --undef`
+
+**37 條完整清單（27 條附日期，依時間排序）**：
+
+| 年月 | 巨集 | 韓文理由（原文） | 中譯 |
+|---|---|---|---|
+| 2011-03 | `SERV_CHAR_CREATE_DEL_STAT` | 캐릭터 생성 삭제 통계 | 角色建立/刪除統計 |
+| 2011-03 | `SERV_DUNGEON_TEMP_LOG_DB` | 던전 플레이 로그 요청사항 | 副本遊玩 log |
+| 2011-03 | `SERV_ROOM_TICK_DUMP` | Room별 Tick정보 수집 | 逐房間 Tick 資訊 |
+| 2011-04 | `SERV_MONITORING_LETTER_AND_TRADE_SMS` | 우편 및 거래 감시 실시간 SMS 전송 | 信件/交易監控即時 SMS |
+| 2011-06 | `SERV_DUNGEON_STAGE_LOG` | 던전 스테이지 로그 | 副本 stage log |
+| 2011-09 | `SERV_PCBANG_INCORRECT_BILLING` | pc방 오과금 방지를 위한 로그추가 | 網咖誤計費防制的 log |
+| 2011-11 | `SERV_SHUTDOWN_SYSTEM` | 셧다운제 도입 | **青少年保護（強制下線）制度** |
+| 2011-12 | `SERV_BILLING_SCRIPT_MANAGER` | 빌링 스크립트 매니저 구현 | 計費腳本管理器 |
+| 2011-12 | `SERV_CHAR_CONNECT_LOG` | 캐릭터 접속 로그（해외팀은 중국것 쓰기로 함） | 角色連線 log（改用中國版） |
+| 2012-01 | `SERV_SERIAL_NUMBER_AVAILABILITY_CHECK_IN_GAMESERVER` | 게임 서버에서 SN 발급 및 유효성 검사 | GS 端 SN 發行與驗證 |
+| 2012-01 | `SERV_SHUTDOWN_SYSTEM_AUTO_CHECK` | 자정에 셧다운제 자동 유저 검사 | 午夜自動檢查下線制 |
+| 2012-02 | `SERV_HACKING_DLL_CHECK` | 한방핵 방어(해킹 프로세스 검사) | 防外掛 DLL 檢查 |
+| 2012-02 | `SERV_NEXON_AUTH_SERVER_DISCONNECT_SMS` | 인증서버 연결 끊김 자동 sms | 認證伺服器斷線自動 SMS |
+| 2012-02 | `SERV_NEXON_PEACE_OF_MIND_LOGIN` | 넥슨 안심 로그인 - 위치기반 | Nexon 安心登入（位置） |
+| 2012-03 | `SERV_SERIAL_NUMBER_MORNITORING` | sn 모니터링 | SN 監控 |
+| 2012-03 | `SERV_CHECK_X2_EXE_MODULE` | x2.exe 모듈 유무 검사 | x2.exe 模組檢查 |
+| 2012-03 | `SERV_CHECK_DROP_CCU` | 실시간 동접 하락 체크 sms | 即時同時上線數下降 SMS |
+| 2012-03 | `SERV_CASH_ITEM_LIST_ADD` | 캐쉬 상품 리스트 서버군 구별없이 DB 기록 | 商城清單不分伺服器群記錄 |
+| 2012-04 | `SERV_NEXON_AUTH_SOAP` | 넥슨 soap, 통합 맵버쉽 | Nexon SOAP 整合會員 |
+| 2012-06 | `SERV_SELECTIVE_SHUTDOWN_SYSTEM` | 선택적 셧다운제 | **選擇性**下線制 |
+| 2012-08 | `SERV_SESSION_SYSTEM_ERROR` | 세션 시스템 오류 수정 | Session 系統錯誤修正 |
+| 2012-08 | `SERV_RUNTIME_SCRIPT_FOR_SMS` | SMS 문자 발송 스크립트 | SMS 發送腳本 |
+| 2012-10 | `SERV_SMS_TOTAL_MANAGER` | SMS 전화번호 통합 관리 | SMS 電話號碼整合管理 |
+| 2013-01 | `SERV_BILLING_TCP_PACKET_MAX_OVER_USER_CHECK` | 빌링 TCP 패킷 최대 크기 넘는 유저 찾기 | 計費 TCP 超長封包使用者偵測 |
+| 2013-03 | `SERV_RECOMMEND_LIST_EVENT` | 추천인 시스템 이벤트 | 推薦人系統活動 |
+| 2013-03 | `SERV_LOCAL_RANKING_SYSTEM` | 로컬 랭킹 시스템 | **本地排行榜系統** |
+| 2013-03 | `SERV_APRIL_FOOLS_DAY` | 만우절 이벤트 - 레인보우 버프 | 愚人節活動（彩虹 buff） |
+
+**無日期的 10 條**（只有理由，沒有時間）：
+
+`SERV_REFORM_SKILL_NOTE`、`SERV_NEXON_SESSION_PROTOCOL`、`SERV_DLL_LIST_CHECK_BEFOR_LOADING`、
+`SERV_SERIAL_NUMBER_AVAILABILITY_CHECK`、`SERV_GAIA_QUEST_ITEM_DROP_EVENT`、
+`SERV_BUBBLE_FIGHTER_TOGETHER_EVENT`、`SERV_SMS_TEST`、`SERV_MORNITORING`、
+`SERV_FIRST_SELECT_UNIT_REWARD_SYSTEM`（註記「미정」＝未定）、`SERV_CRITERION_DATE_EVENT`。
+
+#### 8.1.7.1 時間軸讀出來的三件事
+
+```
+2011-03 ███
+2011-04 █
+2011-06 █
+2011-09 █
+2011-11 █
+2011-12 ██
+2012-01 ██
+2012-02 ███
+2012-03 ████        ← 高峰
+2012-04 █
+2012-06 █
+2012-08 ██
+2012-10 █
+2013-01 █
+2013-03 ███         ← 第二次高峰
+```
+
+1. **2012-03 是高峰（4 條）**：`SERV_SERIAL_NUMBER_MORNITORING`、`SERV_CHECK_X2_EXE_MODULE`、
+   `SERV_CHECK_DROP_CCU`、`SERV_CASH_ITEM_LIST_ADD`。前三條全是**營運監控/防弊**，
+   集中在同一個月 ⇒ 這是一次「把韓國本地的監控機制從海外版剝離」的政策動作。
+
+2. **2013-03 的 3 條同日（3 月 28 日）**：`SERV_RECOMMEND_LIST_EVENT`、
+   `SERV_LOCAL_RANKING_SYSTEM`、`SERV_APRIL_FOOLS_DAY`。
+   ⇒ 這是**一次 commit 關掉三個功能**，且 `SERV_LOCAL_RANKING_SYSTEM` 影響 47 個 EventID
+   （§8.1.6 的 729 個裡面最大的一塊）。**這是整個關閉史裡影響最大的一次。**
+
+3. **`SERV_SHUTDOWN_SYSTEM`（2011-11-17）**：韓國《青少年保護法》的強制下線制度，
+   海外版當然不適用。這類「法規差異」佔了相當比例，**不是程式問題**。
+   同類還有 `SERV_NEXON_*`（共 5 條）—— Nexon 平台專屬，海外用當地發行商。
+
+#### 8.1.7.2 訊息層：133 個巨集、546 個事件
+
+把 729 個無路徑事件對到「是哪個 guard 擋掉的」，結果：
+
+| 分類 | 事件數 | 說明 |
+|---|---|---|
+| 有明確 guard 巨集 | **546** | 分屬 **133 個**巨集 |
+| 無 guard 但仍無路徑 | **112** | 有 struct／序列化，但沒有任何 CASE／發送端 |
+| 連提及都沒有 | **118** | 只有 EventID 一行 |
+
+**影響最大的 10 個巨集**：
+
+| 巨集 | 事件數 | 關閉型態 | 日期 |
+|---|---|---|---|
+| `SERV_LOCAL_RANKING_SYSTEM` | **47** | `ServerDefine_Global.h:37` `#undef` | **2013-03-28** |
+| `SERV_COUNTRY_CN` | 46 | `ServerDefine.h:4576` `//#define` | — |
+| `SERV_RELATIONSHIP_EVENT_INT` | 24 | `ServerDefine_JP.h:412` `//#define` | — |
+| `SERV_NEXON_COUPON_SYSTEM` | 23 | `ServerDefine.h:4248` `//#define` | — |
+| `SERV_COUNTRY_PH` | 21 | `ServerDefine.h:4580` `//#define` | — |
+| `SERV_EVENT_BINGO` | 18 | `ServerDefine.h:3119` `//#define` | — |
+| `SERV_RECRUIT_EVENT_BASE` | 18 | `ServerDefine_JP.h:504` `//#define` | — |
+| `SERV_NEXON_AUTH_SOAP` | 16 | `ServerDefine_Global.h:49` `#undef` | **2012-04-26** |
+| `SERV_CHANGE_EVENT_INFO_SCRIPT_TO_DB` | 14 | `ServerDefine.h:3001` `//#define` | — |
+| `SERV_WEB_POINT_EVENT` | 14 | `ServerDefine.h:2970` `//#define` | — |
+
+⚠️ **「關閉型態」有三種，意義完全不同**，混在一起談會誤導重寫者：
+
+| 型態 | 意思 | 重寫時該怎麼看 |
+|---|---|---|
+| `#undef`（Global 檔） | 在「海外共通」層被**明確取消**，通常附政策理由、日期、負責人 | 有完整歷史紀錄；實作在別處完整存在（**37 條中無一同檔內先 `#define`**，代表是在更上游被打開的） |
+| `//#define`（註解掉的定義） | 只是保持註解，**無從得知海外版是否開過** | 要比對 KR 版才知道 |
+| `#define` 只在**他國檔** | 純國別差異，TWHK 本來就不該有 | **不需要移植** |
+
+**133 個 guard 巨集的型態實測分佈**：
+
+| 型態 | 巨集數 | 涵蓋事件 | 判讀 |
+|---|---|---|---|
+| `//#define`（註解掉的定義） | **68** | **387** | 無從得知海外版是否開過 |
+| `#undef`（Global 檔明確取消） | **25** | **129** | 在海外共通層被政策取消，有紀錄 |
+| 只在**他國檔** `#define` | **36** | **95** | 純國別差異 |
+| 找不到定義處 | **4** | **12** | 需人工追 |
+
+⇒ 其中 `SERV_COUNTRY_*` 有 **6 個巨集、涵蓋 102 個事件**
+（`SERV_COUNTRY_CN` 46、`PH` 21、`US` 12、`TH` 10、`BR` 8、`IN` 4，加 1 處 `#if defined(...)`）。
+⚠️ 注意它們全部屬於 **`//#define` 型態** —— `ServerDefine.h:4571-4582` 是一整段
+`#ifdef SERV_INT_INTERNAL` 區塊，11 個國別旗標**全部被註解、只有 `SERV_COUNTRY_JP` 是開的**：
+
+```c
+#ifdef SERV_INT_INTERNAL
+//#define SERV_COUNTRY_EU
+//#define SERV_COUNTRY_US
+//#define SERV_COUNTRY_TW      ← 注意：連 TW 都被註解
+//#define SERV_COUNTRY_HK
+#define SERV_COUNTRY_JP          ← 只有這一行是活的
+//#define SERV_COUNTRY_CN
+...
+#endif
+```
+
+而 `SERV_COUNTRY_TWHK` 是在 `ServerDefine.h:4600-4604` 由 `TW` **或** `HK` 推導：
+
+```c
+#if defined(SERV_COUNTRY_TW) && !defined(SERV_COUNTRY_TWHK)
+    #define SERV_COUNTRY_TWHK
+#elif defined(SERV_COUNTRY_HK) && !defined(SERV_COUNTRY_TWHK)
+    #define SERV_COUNTRY_TWHK
+#endif
+```
+
+⇒ **`ServerDefine.h` 本身是「JP/內部測試」的預設值**，TWHK 不是靠改這裡得到的，
+而是靠**建置時從外部傳入 `SERV_COUNTRY_TW`**（或在 `ServerDefine_TWHK.h` 前的其他入口）。
+重寫時若要重現 TWHK 行為，**不能只讀 `ServerDefine.h`**。
+
+⇒ **只有 25 個 `#undef` 型態有完整日期**。「何時關的」對 68 個 `//#define` 型態
+**無法從原始碼得知** —— 這是資料本身的限制，不是分析不足。
+
+⚠️ **一個容易誤判的細節**：`ServerDefine_Global.h` 那 37 條 `#undef` **沒有任何一條**
+在同檔內先出現 `#define`（實測 37/37 都是「只有 undef」）。這不代表「沒開過」——
+這個檔的用途是「**把上游（KR 主線）已定義的東西，在海外共通層再取消**」。
+⇒ 判斷「這功能在韓國版是否存在」不能只看這個檔，**必須假設它在 KR 主線是開的**。
+
+#### 8.1.7.3 對重寫的實際建議
+
+| 巨集類型 | 數量級 | 建議 |
+|---|---|---|
+| `#undef`（有日期） | 25 個 guard 巨集 / 129 個事件（+ `ServerDefine_Global.h` 共 37 條） | **值得打開參考**。這些功能曾上線，程式碼是完整的 |
+| `//#define`（無日期） | 68 個巨集 / 387 個事件 | 先確認 KR 版是否啟用；不要盲目打開 |
+| 純國別（只在 JP/CN/EU 等國別檔 `#define`） | 36 個巨集 / 95 個事件 | **直接不移植** |
+| 其他國別（`SERV_COUNTRY_CN/PH/US/TH/BR/IN`） | 6 個巨集 / 102 個事件 | **直接不移植** |
+
+⇒ **不要把 614 個當成「打開巨集就有 614 個功能」。**
+真正有完整歷史、打開就能用的，只有 `ServerDefine_Global.h` 那 37 條所涵蓋的部分。
+其餘需要先確認「這個功能在韓國版是否存在」，那已經超出原始碼能回答的範圍。
+
 ### 8.2 `typedef` 造成的「隱形結構」—— 415 個
 
 ```cpp

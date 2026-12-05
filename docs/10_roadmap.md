@@ -897,6 +897,9 @@ test('data042.kom header', async () => {
 | 缺失的 5 個 technique | `ADD_CARTOON` / `ADD_CARTOON_BLACK_EDGE` / `ADD_CARTOON_COLOR_EDGE` / `CARTOON_FADE` / `CARTOON_FADE_NONTEX` | `09_webgpu_client.md` §3.1.2 |
 | render state 陣列 | `KTDGManager.cpp` **13** 個（生效 state 84 條）；全 repo **34** 個 | `09_webgpu_client.md` §3.1.3 |
 | TWHK 整檔可刪的子系統 | `GSUserGiant.h`（7 條全死於 `SERV_COUNTRY_CN`） | `07_server.md` §5A.4.2 |
+| `ServerDefine_Global.h` 的 `#undef` 清單 | **37 條**（27 條附日期，2011-03 ～ 2013-03） | `03_packets.md` §8.1.7 |
+| 無路徑訊息的 guard 巨集 | **133 個**（`//#define` 68 / `#undef` 25 / 僅他國 36 / 未知 4） | `03_packets.md` §8.1.7.2 |
+| 影響最大的單次關閉 | `SERV_LOCAL_RANKING_SYSTEM`（**47 個 EventID**，2013-03-28 三項功能同日關閉） | `03_packets.md` §8.1.7.1 |
 | 綁了 PI 卻無任何分派的類別 | **41** | `07_server.md` §5A.5 |
 | `_CASE` 型別改綁 | **405 / 422 = 96.0%** | `03_packets.md` §8.1.5 |
 | 真實封包 struct | **1,947**（1,688 `DECL_PACKET` + 259 `DECL_DATA`） | `03_packets.md` §8.1.5 |
