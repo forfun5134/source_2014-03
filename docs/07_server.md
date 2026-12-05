@@ -788,9 +788,17 @@ KBaseServer
    └─ SendToLogDB<T>( ... )                    → LogDB 執行緒
 ```
 
-每個 DB 執行緒是一個獨立執行緒 + 一條 TCP 連線到 DB 伺服器，
-用 `CommonPacket.h` 的 `DECL_DATA` 結構序列化請求，
-回來的結果以 `KEvent` 送回請求方。
+⚠️ **上面這段是錯的，已由 §8.3 修正。** 正確的是：
+
+1. `SendToAccountDB` / `SendToGameDB` / `SendToLogDB` 是**跨行程 TCP 呼叫**
+   （`BaseServer.h:351-365` 的 `KncSend( ... PI_*_DB ... )`），不是本機函式呼叫。
+2. 接收端（例如 `GameDB` 行程）由 `KDBLayer` 依 `PC_*` 選出 `DC_*` 連線，
+   把事件放進 **`KDBThreadManager` 共用的單一佇列**（`Performer.h:82`）。
+3. 該管理器下的 **N 個 worker 執行緒競爭同一條佇列**（N 來自 `AddDB` 第 3 參數，
+   TWHK GameServer 是 `DC_GAME=15`）。
+4. 每個 worker 有自己的 `KODBC` 連線，**沒有交易 API**，autocommit 模式。
+
+⇒ **順序保證僅限單一事件內的 SP；跨事件完全沒有。** 詳見 §8.3。
 
 ### 8.2 DBLayer 與 SP 呼叫
 
@@ -898,25 +906,204 @@ KODBC& KODBC::operator >>(std::wstring& val_) {
 
 ⇒ 新架構必須把「欄位順序 + 型別 + NULL 語意 + 長度上限」寫成可測試的契約（見 `08_database.md` §7）。
 
-### 8.3 三個 DSN、三條連線
+### 8.3 ⚠️ DB 執行緒模型（輪次 14 實測）—— 重寫時決定架構的關鍵
+
+§8.1 的概述**不精確**：它把「送回請求方」寫成單一機制，實際上分成**兩段**，
+而且第二段決定了整個系統的延遲特性。本節是實測結果。
+
+#### 8.3.1 兩段式：跨行程網路 → 本機共用佇列 → 多 worker
 
 ```
-game01_SOLES_INTERNAL.dsn     → DATABASE=Game01
-（Account / Log 各自有 DSN）
-
-SERVER=192.168.199.137,7752
-UID=elsword
-PWD=x2akstp!@#$      ← 明文在檔案中（必須替換）
+GameServer 業務執行緒
+   │ SendToGameDB<T>( usEventID, data )        ← BaseServer.h:356
+   │   KncSend( ..., PI_GAME_DB, 0, NULL, usEventID, data )
+   ▼
+  ┌─────────────── TCP（跨行程）───────────────┐
+  ▼                                           │
+GameDB 行程（PC_GAME_DB）                      │
+   │ KDBLayer::QueueingEvent( spEvent )        ← DBLayer.cpp:250
+   │   switch( GetPerformerClass(...) )        ← 用 PC_* 選 DC_* 連線
+   │   mit->second->QueueingEvent( spEvent )   ← DBLayer.cpp:428
+   ▼
+KDBThreadManager 的**共用** std::queue<KEventPtr>   ← Performer.h:82
+   │ 由 N 個 KSubThread 同時 GetKEvent（同一把鎖）
+   ▼
+KGSGameDBThread::ProcessEvent()  → DO_QUERY / FETCH_DATA → 回 ack
 ```
 
-### 8.4 TS 重寫
+⇒ **`SendToGameDB` 是網路呼叫，不是本機函式呼叫。** 一次「存檔」至少跨一次 TCP + 一次佇列排隊。
+⇒ **`QueueingEvent` 只負責分派到 `KDBThreadManager`**，不負責送到「某一個」執行緒。
 
-| 舊 | 新 |
+#### 8.3.2 ⚠️ 佇列是「管理器共用」，不是「每執行緒一條」
+
+| 事實 | 程式碼 | 後果 |
+|---|---|---|
+| `m_queEvent` 是 `KPerformer` 的成員 | `Performer.h:82` | **一個 `KDBThreadManager` 只有一條佇列** |
+| `Init(n)` 只建 N 個 `KThread` | `ThreadManager.cpp:118-129` | 執行緒各自擁有 `KODBC`（`DeclareDBThread` 巨集） |
+| `GetKEvent()` 對共用佇列加鎖取出 | `ThreadManager.cpp:67-90` | 多 worker **競爭**同一條佇列 |
+| 佇列**無上限、無背壓** | `Performer.cpp:72-80` | 只記錄 `m_kMaxQueueSize` 事後統計，**不拒絕、不丟棄** |
+
+⇒ **同一個玩家「先扣錢、再給道具」的兩個事件，會被不同 worker 平行處理。**
+⇒ 順序保證只在**單一事件的 SQL 內**（由 SP 的交易保證），**跨事件完全沒有保證**。
+⇒ 這是為什麼所有多步驟業務都必須塞進**一支 SP**（見 §8.5.5）。
+
+#### 8.3.3 TWHK 實際的執行緒數（`AddDB` 第 3 參數）
+
+`DBLayer:AddDB( DC_*, '<dsn>', <thread 數>, <bool> )`（Lua 介面：`DBLayer.cpp:53`）
+
+| 伺服器 | `DC_ACCOUNT` | `DC_GAME` | `DC_LOG` | 其他 | **TWHK 合計** |
+|---|---|---|---|---|---|
+| **GameServer** | 10 | **15** | 10 | `DC_PUBLISHER_BILLING` 5 + `DC_KOG_BILLING` 5 | **45** |
+| **ChannelServer** | **20** | — | 3 | — | **23** |
+| **CenterServer** | 5 | 15 | 5 | — | **25** |
+| **LoginServer** | 5 | 15 | 5 | — | **25** |
+| **GlobalServer** | 5 | — | 3 | — | **8** |
+
+⚠️ **兩點必須注意**：
+
+1. **`ServerGroupID` 不影響執行緒數，只換 DSN。**
+   `config_gs_TW_SERVICE.lua:114-124` 三個分支（group 0 / 1 / else）都是 `DC_GAME=15`、`DC_LOG=10`，
+   只是 `Game01_SOLES` ↔ `Game02_GAIA` 互換。
+   ⇒ 每個 GameServer 行程固定 **15 個 Game DB worker、45 個 DB worker 總數**。
+2. **TW 與 HK 的 `DC_ACCOUNT` 差了 4 倍**（Channel 20 vs 20；Game 10 vs 10；但 Channel 的
+   `DC_LOG` 是 5/3/3 vs HK 的 5）—— **不要假設各地區參數一致。**
+
+#### 8.3.4 `KSubThread` 的忙碌等待（真實輪詢間隔 1 ms）
+
+```cpp
+// Common/SubThread.h:44-51
+while( true )
+{
+    ret = ::WaitForSingleObject( m_killEvent, 1 );   // ★ 1 ms timeout
+    if( ret == WAIT_OBJECT_0 ) break;
+    if( ret == WAIT_TIMEOUT ) Loop();
+}
+```
+
+⇒ 每個 worker **每 1 ms 醒一次**去共用佇列搶事件。
+⇒ GameServer 45 個 + 其他伺服器 ⇒ 整個 fleet 有數百個執行緒以 1 kHz 輪詢。
+⇒ 佇列空時 CPU 仍會持續消耗（雖然 `WaitForSingleObject` 讓它多半在睡眠）。
+⇒ **重寫時不要照抄**：改成 condition variable / 事件驅動，或直接用 async/await + 連線池。
+
+#### 8.3.5 ⚠️ 沒有交易 API —— 交易邊界 100% 在 SP 裡
+
+實測結果：
+
+| 檢查項 | 結果 |
 |---|---|
-| ODBC + 手寫 `FETCH_DATA` | Prisma / Kysely（型別安全）或 raw SQL + zod 驗證 |
-| 專屬 TCP 協定到 DB 伺服器 | 直接連 DB（或保留一層「DB Proxy 服務」） |
-| 每個 DB 一個執行緒 | 連線池 + async/await |
-| SP 位置綁定 | 明確的 `SELECT ... AS col` + 物件映射 |
+| `BeginTrans` / `CommitTrans` / `RollbackTrans` / `SQLEndTran` | **0 次** |
+| `SQLSetConnectAttr` | **0 次** |
+| `SQL_AUTOCOMMIT` 設定 | **從未設定** |
+| `SQLMoreResults` | **0 次** |
+| `Query()` 的實際呼叫 | `SQLExecDirectW( ... )` 單次執行（`Odbc.cpp:329`） |
+
+⇒ **ODBC 層是 autocommit 模式，而且從不開啟交易。**
+⇒ **所以「原子性」全靠 SP 內部的 `BEGIN TRAN` / `COMMIT` / `ROLLBACK` 與 `OUTPUT` 參數。**
+⇒ 副作用：`DO_QUERY` 失敗時 `goto end_proc` 只終止**客戶端**流程，
+   **已經執行的語句不會被回滾** —— 因為根本沒開交易。
+
+**這是重寫時最危險的一點**：新架構一定會想用「一個請求 = 一個 transaction」，
+但舊系統的「一個請求」可能只是**一支 SP 裡面的第 3 個 UPDATE**，
+前 2 個 UPDATE 已經 commit 了。
+
+#### 8.3.6 斷線重連是「靜默重試一次」
+
+```cpp
+// Odbc.cpp:344-379
+if( ret == SQL_ERROR || ret == SQL_INVALID_HANDLE )
+{
+    wchar_t* err1 = L"08S01";  // Communication link failure
+    wchar_t* err2 = L"24000";  // Invalid cursor state
+    if( wcscmp( m_sqlState, err1 ) == 0 || wcscmp( m_sqlState, err2 ) == 0 )
+    {
+        Close();
+        bRet = m_bDBConnStr ? DriverConnectString( ... ) : DriverConnectFileDSN( ... );
+        if( bRet ) ret = ::SQLExecDirectW( m_hStmt, ..., SQL_NTS );   // ★ 直接重送
+    }
+}
+```
+
+⇒ **`08S01`（連線中斷）時會重連並「立刻重送同一句 SQL」。**
+⇒ **但無法判斷該語句是否已經在伺服器端執行成功** ⇒ **可能重複執行**（例如重複扣點、重複發道具）。
+⇒ 這與 §8.5.5「沒有交易」疊加，構成**舊系統的雙重扣款風險**。
+⇒ **新架構必須改成 idempotency key（請求去重）+ 明確重試策略**，不能照抄「重送」。
+
+#### 8.3.7 查詢長度上限 4,096 字元（只記錄，不阻止）
+
+```cpp
+// Odbc.h:61
+QUERY_BUFFER_SIZE = 4096,
+
+// Odbc.cpp:313-321
+if( wstrQuery.length() > QUERY_BUFFER_SIZE )
+{
+    START_LOG( cerr, L"쿼리 스트링 길이가 너무 김!" ) ...;
+    // return 하지 않는다. 길이가 길어도 실행시켜야 하니까..
+}
+```
+
+⇒ **超過 4,096 字元只印 log 後照樣送出**（因為 `Query()` 用 `std::wstring` + `SQL_NTS`，不是固定緩衝）。
+⇒ 但 §8.2.2 的字串**讀取**上限仍是 1,023 bytes / **511 wchar**（那是 `operator>>` 的固定緩衝）。
+⇒ ⇒ **「寫入無上限、讀取有上限」** 是本卷最容易被誤解的一組數字。
+
+#### 8.3.8 三個統計觀察點（重寫時要保留的 SLO）
+
+| 機制 | 位置 | 內容 |
+|---|---|---|
+| 單一事件處理耗時 | `KThreadManager::CheckMaxProcessingInfo`（`ThreadManager.h:49-66`） | 超過歷史最大值就 `clog2` |
+| 單一 SQL 耗時 | `KODBC::ms_kMaxProcessingInfo`（`Odbc.cpp:382-400`） | 同上，`clog2` |
+| 佇列深度 | `KPerformer::m_kMaxQueueSize`（`Performer.cpp:75-79`） | 只記最大值與時間 |
+
+⇒ 這三個是**舊系統唯一可得的延遲指標**，重寫時應轉成 Prometheus histogram（相同語意）。
+
+### 8.4 DSN 與明碼憑證（實測規模遠大於「三條」）
+
+標題原本寫「三個 DSN」，實測是 **519 個 `.dsn` 檔**（見 `08_database.md` §0.2），
+其中 **518 個含明文 `PWD=`**（唯一例外是 `NXWeb.dsn`）。
+
+典型內容（`GameServer/config/TW/game01_SOLES_INTERNAL.dsn`）：
+
+```ini
+[ODBC]
+DRIVER=SQL Server
+UID=elsword
+Network=DBMSSOCN
+DATABASE=Game01
+WSID=ELSSERVER
+APP=Microsoft Data Access Components
+SERVER=192.168.199.137,7752
+PWD=x2akstp!@#$        ← 明文，且全 repo 共用同一組
+```
+
+⇒ **同一組帳密寫在 518 個檔案裡**（`elsword` / `x2akstp!@#$`），
+   換密碼要改 518 處，實務上等於從不更換。
+⇒ 這是**必須替換**的項目，且新架構不可再保留 file-DSN 形式。
+
+⚠️ 另有兩條非 DSN 的路徑（`SERV_DB_CONNECTION_SECURITY`）：
+`DBLayer::AddDBConnectionByString` / `SetManagerDBConnectionInfo_LUA`
+（`DBLayer.cpp:129` / `:158`），連線字串由外部傳入，**帳密走命令列參數**
+（`KBaseServer::GetCmdArgs`，`DBLayer.cpp:98-116`）⇒ 會出現在 process list 與 shell history。
+
+### 8.5 TS 重寫
+
+| 舊 | 新 | 依據 |
+|---|---|---|
+| ODBC + 手寫 `FETCH_DATA` | Prisma / Kysely（型別安全）或 raw SQL + zod 驗證 | §8.2.1 |
+| 專屬 TCP 協定到 DB 伺服器 | 直接連 DB（或保留一層「DB Proxy 服務」） | §8.3.1 |
+| 每個 DB 一個執行緒 | 連線池 + async/await | §8.3.3 |
+| **共用佇列 + 多 worker 競爭** | **每帳號/每角色序列化**（`SELECT ... FOR UPDATE` 或 per-key mutex） | §8.3.2 |
+| **1 ms 忙碌輪詢** | 事件驅動 / `await` | §8.3.4 |
+| **無交易（autocommit）** | **明確 `withTransaction()`，一個請求一個交易** | §8.3.5 |
+| **斷線後重送同一句 SQL** | **idempotency key + 明確重試/回滾** | §8.3.6 |
+| SP 位置綁定 | 明確的 `SELECT ... AS col` + 物件映射 | §8.2.1 |
+| file-DSN + 明碼密碼 ×518 | 環境變數 / Secret Manager | §8.4 |
+| 只記「歷史最大耗時」 | Prometheus histogram（事件/SQL/佇列深度） | §8.3.8 |
+
+⚠️ **最不能照抄的三項**（照抄會直接把舊 bug 帶進新系統）：
+
+1. **「無交易 + 斷線重送」** ⇒ 重複扣款。必須用 idempotency key。
+2. **「共用佇列」** ⇒ 同一角色的「扣錢」「給道具」可能並行、順序不保證。
+3. **「`%d` 拼 SQL」**（`08_database.md` §3.10.6）⇒ 64-bit UID 截斷 + SQL injection。
 
 ---
 

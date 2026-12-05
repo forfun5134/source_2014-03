@@ -689,6 +689,32 @@ typedef __int64 UidType;
 ⇒ **結論：反推可以重建「呼叫契約」（誰呼叫、幾個參數、什麼順序、回傳幾欄），
 但無法重建「SP 內部邏輯」。DB 層重寫的前置作業仍然是 §3.9.6 的匯出動作。**
 
+### 3.11 交易邊界：**根本不在客戶端**
+
+這一節只有一個結論，但它決定 §4 之後所有設計：
+
+| 檢查項 | 結果 | 位置 |
+|---|---|---|
+| `BeginTrans` / `CommitTrans` / `RollbackTrans` | **0** | 全 `KncWX2Server/` |
+| `SQLEndTran` / `SQLTransact` | **0** | 全 `KncWX2Server/` |
+| `SQLSetConnectAttr`（含 `SQL_AUTOCOMMIT_OFF`） | **0** | 全 `KncWX2Server/` |
+| `SQLMoreResults` | **0** | 全 `KncWX2Server/` |
+| 實際執行方式 | `SQLExecDirectW( m_hStmt, sql, SQL_NTS )` 單次 | `Odbc.cpp:329` |
+
+⇒ **連線永遠是 autocommit。C++ 端從不開交易、從不回滾、從不跨語句。**
+⇒ **所有原子性都在 SP 內部的 `BEGIN TRAN` / `COMMIT` / `ROLLBACK` 與 `OUTPUT` 參數。**
+
+**三個由此推出的必然結果**：
+
+1. **`DO_QUERY` 失敗時的 `goto end_proc` 不會回滾任何東西**
+   （`SubThread.h:86`）—— 它只是停止客戶端流程。
+2. **一個「業務請求」可能只對應 SP 裡的 1 個 UPDATE**，
+   而前後的其他 UPDATE 已經各自 commit 完畢。
+3. **重寫時若假設「一請求 = 一交易」，會改變語意**（見 `07_server.md` §8.3.5）。
+
+⇒ `DB_Backup/*` 與 §3.9.6 的匯出動作只能拿到 **schema 與 SP 文字**，
+   **拿不到「這支 SP 的交易語意是否正確」** —— 那需要逐支人工檢視 `BEGIN TRAN` 的範圍。
+
 ## 4. SP 的契約（位置綁定）
 
 ### 4.1 `gup_create_unit` 完整契約

@@ -841,7 +841,15 @@ test('data042.kom header', async () => {
 | `GSSimLayer` 追加子系統 | 15 個呼叫點；TWHK 實際生效 **12**（3 個巨集未定義） | `07_server.md` §1.2 |
 | `KActorManager::Tick` 順序 | 走訪 → 先刪 → 後增（新增/刪除延後一輪） | `07_server.md` §1.2 |
 | ODBC 字串上限 | 1,023 bytes / **511 wchar**（固定 1,024 緩衝） | `07_server.md` §8.2.2 |
-| TR 工作執行緒 | 6 | `07_server.md` |
+| TR 工作執行緒 | 6（TWHK `config_gs_TW_SERVICE.lua:28`；HK 也 6，INT 為 4） | `07_server.md` §1.3 |
+| **DB 執行緒（TWHK GameServer）** | Account 10 / **Game 15** / Log 10 / Publisher 5 / KOG 5 = **45** | `07_server.md` §8.3.3 |
+| DB 執行緒（TWHK 其他） | Channel **23**（Account 20 + Log 3）/ Center 25 / Login 25 / Global 8 | `07_server.md` §8.3.3 |
+| DB 佇列結構 | **每個 `KDBThreadManager` 一條共用佇列**，N worker 競爭；無上限、無背壓 | `07_server.md` §8.3.2 |
+| DB worker 輪詢間隔 | **1 ms**（`WaitForSingleObject( m_killEvent, 1 )`） | `07_server.md` §8.3.4 |
+| 交易 API 使用次數 | **0**（`BeginTrans`/`SQLEndTran`/`SQLSetConnectAttr` 全無）⇒ autocommit | `07_server.md` §8.3.5 |
+| 斷線處理 | `08S01`/`24000` → 重連後**直接重送同一句 SQL**（可能重複執行） | `07_server.md` §8.3.6 |
+| 查詢字串上限 | 4,096 字元，**超過只記 log 仍照送** | `07_server.md` §8.3.7 |
+| 明文 `PWD=` 的 `.dsn` | **518 / 519**（同一組帳密） | `07_server.md` §8.4 |
 | 可執行檔 | 7 個（6 伺服器 + `X2`） | `07_server.md` |
 | `exec dbo.*` SP 呼叫點（原始碼） | **2,007**（1,194 個相異名；31 個檔） | `08_database.md` §3.9 |
 | `exec dbo.*` 活呼叫點（**TWHK profile**） | **715**（**489** 個相異名） | `08_database.md` §3.9.3 |
